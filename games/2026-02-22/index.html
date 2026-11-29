@@ -26,7 +26,7 @@
     const BRICK_GAP  = 4;
     const BRICK_H    = 22;
     const BRICK_TOP  = 65;
-    const STORAGE_KEY = 'plasmabreak_highscore';
+    const STORAGE_KEY = 'arcade.2026-02-22.best';
 
     const BRICK_COLORS = [
       ['#ff3388', '#cc0055'],
@@ -547,6 +547,16 @@
           last = now;
 
           const gs = gsRef.current;
+          {
+            const r = canvas.getBoundingClientRect();
+            const sx = r.width / canvas.width, sy = r.height / canvas.height;
+            window.__game = {
+              phase: gs ? 'playing' : (window.__game && window.__game.phase === 'over' ? 'over' : (window.__game && window.__game.phase === 'playing' ? 'playing' : 'menu')),
+              score: gs ? gs.score : (window.__game ? window.__game.score : 0),
+              paddle: gs ? { x: r.left + (gs.paddle.x + gs.paddle.w / 2) * sx, y: r.top + gs.paddle.y * sy } : null,
+              balls: gs ? gs.balls.map(b => ({ x: r.left + b.x * sx, y: r.top + b.y * sy })) : [],
+            };
+          }
           if (gs && gs.phase === 'playing') {
             step(gs, mouseXRef.current, dt);
             draw(ctx, gs, now);
@@ -559,6 +569,7 @@
               }
               setScore(gs.score);
               setPhase('dead');
+              window.__game = { phase: 'over', score: gs.score, paddle: null, balls: [] };
               gsRef.current = null;
             } else if (gs.phase === 'win') {
               const hs = parseInt(localStorage.getItem(STORAGE_KEY) || '0');
@@ -590,17 +601,19 @@
         if (!canvas) return;
         const onMove = (e) => {
           const rect = canvas.getBoundingClientRect();
-          mouseXRef.current = e.clientX - rect.left;
+          mouseXRef.current = (e.clientX - rect.left) * (canvas.width / rect.width);
         };
         const onTouch = (e) => {
           e.preventDefault();
           const rect = canvas.getBoundingClientRect();
           mouseXRef.current = e.touches[0].clientX - rect.left;
         };
-        canvas.addEventListener('mousemove', onMove);
+        canvas.addEventListener('pointermove', onMove);
+        canvas.addEventListener('pointerdown', onMove);
         canvas.addEventListener('touchmove',  onTouch, { passive: false });
         return () => {
-          canvas.removeEventListener('mousemove', onMove);
+          canvas.removeEventListener('pointermove', onMove);
+          canvas.removeEventListener('pointerdown', onMove);
           canvas.removeEventListener('touchmove',  onTouch);
         };
       }, []);
@@ -626,7 +639,7 @@
       return (
         <div id="game-container" style={{ width: '100vw', height: '100vh', background: '#08001a',
           display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative', overflow: 'hidden' }}>
-          <canvas ref={canvasRef} style={{ display: 'block' }} />
+          <canvas ref={canvasRef} style={{ display: 'block', touchAction: 'none' }} />
 
           {/* START */}
           {phase === 'start' && (
@@ -646,7 +659,7 @@
                   BEST: {highScore}
                 </div>
               )}
-              <button style={{ ...btnBase, background: 'linear-gradient(135deg,#ff00ff,#00ffff)', color: '#000',
+              <button data-testid="start-btn" style={{ ...btnBase, background: 'linear-gradient(135deg,#ff00ff,#00ffff)', color: '#000',
                 boxShadow: '0 0 28px #ff00ff, 0 0 56px #00ffff' }} onClick={handleClick}>
                 PLAY
               </button>
@@ -661,7 +674,7 @@
               <div style={{ fontSize: '22px', color: '#fff', marginBottom: '8px' }}>Score: {score}</div>
               <div style={{ fontSize: '16px', color: '#ffdd00', marginBottom: '22px',
                 textShadow: '0 0 10px #ffaa00' }}>Best: {highScore}</div>
-              <button style={{ ...btnBase, background: 'linear-gradient(135deg,#ff0055,#ff00ff)', color: '#fff',
+              <button data-testid="start-btn" style={{ ...btnBase, background: 'linear-gradient(135deg,#ff0055,#ff00ff)', color: '#fff',
                 boxShadow: '0 0 20px #ff0055' }} onClick={handleClick}>
                 TRY AGAIN
               </button>
