@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Sinter Thread</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #020309; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(100vw, calc(100vh * 0.5625)); aspect-ratio: 9 / 16;
+    overflow: hidden; background: #05040d; touch-action: none;
+    box-shadow: 0 0 40px rgba(63,246,255,0.12);
+  }
+  .stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none; cursor: crosshair;
+  }
+  .hud {
+    position: absolute; top: 10px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    pointer-events: none; color: #e9fbff; text-shadow: 0 0 10px rgba(63,246,255,0.8);
+  }
+  .lbl { font-size: 11px; letter-spacing: 3px; opacity: .7; }
+  .big { font-size: 34px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .sub { font-size: 12px; opacity: .75; margin-top: 4px; }
+  .right { text-align: right; }
+  .hearts { font-size: 22px; color: #ff4d8d; text-shadow: 0 0 10px #ff4d8d; letter-spacing: 3px; }
+  .mult { font-size: 16px; font-weight: 700; color: #ffd23f; text-shadow: 0 0 10px #ffb347; margin-top: 4px; }
+  .center {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    padding: 24px; pointer-events: none; color: #e9fbff;
+    background: radial-gradient(ellipse at center, rgba(5,4,13,0.55), rgba(5,4,13,0.9) 70%);
+  }
+  .title {
+    font-size: 40px; font-weight: 900; letter-spacing: 2px; margin: 0 0 14px;
+    background: linear-gradient(90deg, #3ff6ff, #b57bff, #ffd23f, #3ff6ff);
+    background-size: 300% 100%; -webkit-background-clip: text; background-clip: text;
+    color: transparent; animation: shimmer 4s linear infinite;
+    filter: drop-shadow(0 0 12px rgba(63,246,255,0.5));
+  }
+  @keyframes shimmer { from { background-position: 0% 50%; } to { background-position: 300% 50%; } }
+  .line { font-size: 16px; line-height: 1.45; max-width: 300px; margin: 0 0 22px; opacity: .9; }
+  .stats { font-size: 15px; margin: 0 0 18px; line-height: 1.7; }
+  .stats b { color: #ffd23f; font-size: 22px; }
+  button.start-btn {
+    pointer-events: auto; min-width: 200px; min-height: 52px; padding: 12px 28px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #05040d;
+    background: linear-gradient(135deg, #3ff6ff, #b57bff); border: 0; border-radius: 999px;
+    box-shadow: 0 0 22px rgba(63,246,255,0.6), 0 0 40px rgba(181,123,255,0.35);
+    cursor: pointer; font-family: inherit;
+  }
+  button.start-btn:active { transform: scale(0.94); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const GAME_ID = '2026-11-29';
+const BEST_KEY = `arcade.${GAME_ID}.best`;
+const LW = 360, LH = 640;          // logical playfield
+const MAX_LIVES = 3;
+const HEAD_R = 7;
+const HEAD_SPEED = 330;            // logical px / s while dragging
+const SAMPLE = 5;                  // trail point spacing
+const INVULN = 1.2;
+const ORB_R = 8, ORB_HIT = 18;
+const SHARD_R = 10, SHARD_HIT = 17;
+const CRYSTAL_HIT = 11, CRYSTAL_LIFE = 2.0, CRYSTAL_SHATTER = 30;
+const TAU = Math.PI * 2;
+
+window.__game = { phase: 'menu', score: 0 };
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+const hardenAt = e => lerp(2.2, 1.2, e);   // seconds before a trail point turns to crystal
+const loadBest = () => { try { return parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0; } catch (_) { return 0; } };
+const saveBest = v => { try { localStorage.setItem(BEST_KEY, String(v)); } catch (_) {} };
+
+function newState() {
+  return {
+    phase: 'menu', t: 0,
+    head: { x: LW / 2, y: LH * 0.78 },
+    target: { x: LW / 2, y: LH * 0.78 },
+    down: false,
+    trail: [],        // {x, y, t}
+    orbs: [],         // {x, y, age, life}
+    shards: [],       // {x, y, vx, vy, rot}
+    warns: [],        // {x, life} top-edge spawn markers
+    particles: [],
+    pops: [],
+    events: [],
+    score: 0, lives: MAX_LIVES, streak: 0, mult: 1, lastCollect: -99,
+    invuln: 0, nextOrb: 0.5, nextShard: 1.4, shake: 0, flash: 0,
+  };
+}
+
+// ---------- audio (created on first input) ----------
+let AC = null;
+function ensureAudio() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) { return; } }
+  if (AC && AC.state === 'suspended') AC.resume();
+}
+function tone(f1, f2, dur, type, vol) {
+  if (!AC) return;
+  const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = type;
+  o.frequency.setValueAtTime(f1, t);
+  o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(AC.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function sfx(kind) {
+  if (kind === 'collect') tone(640, 1280, 0.12, 'triangle', 0.14);
+  else if (kind === 'hit') tone(190, 45, 0.4, 'sawtooth', 0.22);
+  else if (kind === 'shatter') tone(880, 260, 0.12, 'square', 0.05);
+  else if (kind === 'over') tone(320, 40, 0.9, 'sawtooth', 0.25);
+}
+
+// ---------- simulation ----------
+function burst(s, x, y, color, n, speed = 160) {
+  for (let i = 0; i < n && s.particles.length < 320; i++) {
+    const a = rand(0, TAU), v = rand(0.3, 1) * speed;
+    s.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(0.35, 0.7), max: 0.7, color, size: rand(1.5, 3.5) });
+  }
+}
+
+function damage(s) {
+  if (s.invuln > 0 || s.phase !== 'playing') return;
+  s.lives--;
+  s.invuln = INVULN;
+  s.streak = 0; s.mult = 1;
+  s.shake = 0.45; s.flash = 0.45;
+  burst(s, s.head.x, s.head.y, '#ff4d8d', 28, 220);
+  s.events.push('hit');
+  if (s.lives <= 0) { s.phase = 'over'; s.events.push('over'); }
+}
+
+function spawnOrb(s, e, hard) {
+  for (let tries = 0; tries < 12; tries++) {
+    const x = rand(28, LW - 28), y = rand(90, LH - 150);
+    if (Math.hypot(x - s.head.x, y - s.head.y) < 70) continue;
+    const blocked = s.trail.some(p => s.t - p.t >= hard && Math.abs(p.x - x) < 26 && Math.abs(p.y - y) < 26);
+    if (blocked) continue;
+    s.orbs.push({ x, y, age: 0, life: lerp(5.5, 3.2, e) });
+    return;
+  }
+}
+
+function spawnShard(s, e) {
+  const aim = Math.random() < 0.35;     // telegraphed homing: stillness gets punished
+  const x = aim ? clamp(s.head.x + rand(-30, 30), 16, LW - 16) : rand(16, LW - 16);
+  s.warns.push({ x, life: 0.6 });
+  s.shards.push({
+    x, y: -16,
+    vx: aim ? clamp((s.head.x - x) * 0.25, -45, 45) : rand(-25, 25),
+    vy: lerp(70, 190, e) * rand(0.9, 1.1),
+    rot: rand(0, TAU),
+  });
+}
+
+function step(s, dt) {
+  // cosmetic things always advance
+  for (const p of s.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.94; p.vy *= 0.94; p.life -= dt; }
+  s.particles = s.particles.filter(p => p.life > 0);
+  for (const p of s.pops) { p.y -= 28 * dt; p.life -= dt; }
+  s.pops = s.pops.filter(p => p.life > 0);
+  for (const w of s.warns) w.life -= dt;
+  s.warns = s.warns.filter(w => w.life > 0);
+  s.shake = Math.max(0, s.shake - dt);
+  s.flash = Math.max(0, s.flash - dt * 2.5);
+  if (s.phase !== 'playing') return;
+
+  s.t += dt;
+  s.invuln = Math.max(0, s.invuln - dt);
+  const e = clamp(s.t / 120, 0, 1);
+  const hard = hardenAt(e);
+
+  // head follows the pointer only while it is held down (drawing)
+  if (s.down) {
+    const dx = s.target.x - s.head.x, dy = s.target.y - s.head.y, d = Math.hypot(dx, dy);
+    if (d > 0.01) {
+      const m = Math.min(d, HEAD_SPEED * dt);
+      s.head.x += dx / d * m; s.head.y += dy / d * m;
+    }
+    s.head.x = clamp(s.head.x, HEAD_R, LW - HEAD_R);
+    s.head.y = clamp(s.head.y, HEAD_R, LH - HEAD_R);
+    const last = s.trail[s.trail.length - 1];
+    if (!last || Math.hypot(s.head.x - last.x, s.head.y - last.y) >= SAMPLE) s.trail.push({ x: s.head.x, y: s.head.y, t: s.t });
+  }
+  while (s.trail.length && s.t - s.trail[0].t > hard + CRYSTAL_LIFE) s.trail.shift();
+
+  // crystal: your own old line hardens; touching it costs a life and shatters that spot
+  let crystalHit = false;
+  for (const p of s.trail) {
+    if (s.t - p.t < hard) continue;
+    if (Math.hypot(p.x - s.head.x, p.y - s.head.y) < CRYSTAL_HIT) { crystalHit = true; break; }
+  }
+  if (crystalHit) {
+    s.trail = s.trail.filter(p => !(s.t - p.t >= hard && Math.hypot(p.x - s.head.x, p.y - s.head.y) < CRYSTAL_SHATTER));
+    damage(s);
+  }
+
+  // combo chain expires after 3 seconds without gold
+  if (s.streak > 0 && s.t - s.lastCollect > 3) { s.streak = 0; s.mult = 1; }
+
+  // gold reagent
+  s.nextOrb -= dt;
+  if (s.nextOrb <= 0) { s.nextOrb = lerp(1.0, 1.5, e) * rand(0.85, 1.15); spawnOrb(s, e, hard); }
+  for (const o of s.orbs) o.age += dt;
+  s.orbs = s.orbs.filter(o => o.age < o.life);
+  s.orbs = s.orbs.filter(o => {
+    if (Math.hypot(o.x - s.head.x, o.y - s.head.y) > ORB_HIT) return true;
+    if (s.t - s.lastCollect > 3) s.streak = 0;
+    s.streak++;
+    s.lastCollect = s.t;
+    s.mult = Math.min(5, 1 + Math.floor(s.streak / 3));
+    const pts = 10 * s.mult;
+    s.score += pts;
+    s.pops.push({ x: o.x, y: o.y, text: `+${pts}`, life: 0.9 });
+    burst(s, o.x, o.y, '#ffd23f', 14, 150);
+    s.events.push('collect');
+    return false;
+  });
+
+  // falling shards: crystal catches them, the head does not
+  s.nextShard -= dt;
+  if (s.nextShard <= 0) { s.nextShard = lerp(1.5, 0.45, e) * rand(0.8, 1.2); spawnShard(s, e); }
+  const crystalPts = s.trail.filter(p => s.t - p.t >= hard);
+  s.shards = s.shards.filter(sh => {
+    sh.x += sh.vx * dt; sh.y += sh.vy * dt; sh.rot += dt * 2.5;
+    if (sh.y > LH + 24) return false;
+    if (crystalPts.some(p => Math.hypot(p.x - sh.x, p.y - sh.y) < 14)) {
+      burst(s, sh.x, sh.y, '#c9a2ff', 10, 120);
+      s.events.push('shatter');
+      return false;
+    }
+    if (Math.hypot(sh.x - s.head.x, sh.y - s.head.y) < SHARD_HIT) {
+      burst(s, sh.x, sh.y, '#ff4d8d', 16, 180);
+      damage(s);
+      return false;
+    }
+    return true;
+  });
+}
+
+// ---------- rendering ----------
+function drawScene(ctx, s, now) {
+  const W = LW, H = LH;
+  const hard = hardenAt(clamp(s.t / 120, 0, 1));
+  ctx.save();
+  ctx.fillStyle = '#05040d';
+  ctx.fillRect(0, 0, W, H);
+
+  // ambient gradient + scrolling grid
+  const g0 = ctx.createRadialGradient(W / 2, H * 0.8, 10, W / 2, H * 0.8, H * 0.8);
+  g0.addColorStop(0, 'rgba(120,60,255,0.22)'); g0.addColorStop(1, 'rgba(5,4,13,0)');
+  ctx.fillStyle = g0; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(120,110,255,0.09)'; ctx.lineWidth = 1;
+  const off = (s.t * 24) % 40;
+  ctx.beginPath();
+  for (let y = off; y < H; y += 40) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+  ctx.stroke();
+
+  // screen shake
+  if (s.shake > 0) ctx.translate(rand(-1, 1) * s.shake * 12, rand(-1, 1) * s.shake * 12);
+
+  // warn markers at the top edge
+  for (const w of s.warns) {
+    ctx.globalAlpha = clamp(w.life / 0.6, 0, 1) * 0.9;
+    ctx.fillStyle = '#ff4d8d';
+    ctx.beginPath(); ctx.moveTo(w.x, 12); ctx.lineTo(w.x - 7, 2); ctx.lineTo(w.x + 7, 2); ctx.closePath(); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // fresh trail: cyan cooling to amber, flickering white just before it hardens
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const tr = s.trail;
+  for (let i = 1; i < tr.length; i++) {
+    const a = tr[i - 1], b = tr[i];
+    if (Math.hypot(b.x - a.x, b.y - a.y) > 12) continue;
+    const age = s.t - b.t;
+    if (age >= hard) continue;
+    const k = clamp(age / hard, 0, 1);
+    const warn = age > hard - 0.5;
+    const flick = Math.floor(now / 70) % 2 === 0;
+    const col = warn
+      ? (flick ? '#ffffff' : '#ff7ad9')
+      : `rgb(${Math.round(lerp(63, 255, k))},${Math.round(lerp(246, 179, k))},${Math.round(lerp(255, 71, k))})`;
+    ctx.strokeStyle = col;
+    ctx.globalAlpha = 0.28;
+    ctx.lineWidth = 9;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    ctx.globalAlpha = 0.95 - 0.35 * k;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  // hardened crystal
+  for (const p of tr) {
+    const age = s.t - p.t;
+    if (age < hard) continue;
+    const alpha = clamp(1 - (age - hard) / CRYSTAL_LIFE, 0, 1);
+    ctx.globalAlpha = 0.85 * alpha;
+    ctx.fillStyle = '#a77bff';
+    ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#f0e6ff';
+    ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+  }
+  ctx.globalAlpha = 1;
+
+  // gold reagent orbs
+  for (const o of s.orbs) {
+    const k = o.age / o.life;
+    const fade = clamp(o.life - o.age, 0, 1);
+    const gr = ctx.createRadialGradient(o.x, o.y, 0, o.x, o.y, ORB_R * 2.8);
+    gr.addColorStop(0, 'rgba(255,240,160,0.95)');
+    gr.addColorStop(0.35, 'rgba(255,190,60,0.35)');
+    gr.addColorStop(1, 'rgba(255,190,60,0)');
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = gr;
+    ctx.beginPath(); ctx.arc(o.x, o.y, ORB_R * 2.8, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#fff6c8';
+    ctx.beginPath(); ctx.arc(o.x, o.y, ORB_R * 0.6, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,220,120,0.85)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(o.x, o.y, ORB_R + 14 * (1 - k) + 2, 0, TAU); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  // falling shards
+  for (const sh of s.shards) {
+    ctx.save();
+    ctx.translate(sh.x, sh.y); ctx.rotate(sh.rot * 0.4);
+    ctx.fillStyle = 'rgba(255,77,141,0.35)';
+    ctx.beginPath(); ctx.moveTo(0, SHARD_R * 1.5); ctx.lineTo(-SHARD_R * 1.2, -SHARD_R); ctx.lineTo(SHARD_R * 1.2, -SHARD_R); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#ff4d8d';
+    ctx.beginPath(); ctx.moveTo(0, SHARD_R * 1.1); ctx.lineTo(-SHARD_R * 0.8, -SHARD_R * 0.6); ctx.lineTo(SHARD_R * 0.8, -SHARD_R * 0.6); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // head
+  const blink = s.invuln > 0 && Math.floor(s.invuln * 12) % 2 === 0;
+  if (!blink) {
+    const hg = ctx.createRadialGradient(s.head.x, s.head.y, 0, s.head.x, s.head.y, 26);
+    hg.addColorStop(0, 'rgba(180,255,255,0.9)'); hg.addColorStop(0.3, 'rgba(63,246,255,0.35)'); hg.addColorStop(1, 'rgba(63,246,255,0)');
+    ctx.fillStyle = hg;
+    ctx.beginPath(); ctx.arc(s.head.x, s.head.y, 26, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(s.head.x, s.head.y, HEAD_R, 0, TAU); ctx.fill();
+  }
+
+  // particles and score pops
+  for (const p of s.particles) {
+    ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.font = 'bold 18px Segoe UI, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  for (const p of s.pops) {
+    ctx.globalAlpha = clamp(p.life / 0.9, 0, 1);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+
+  if (s.phase === 'playing' && s.t < 8 && s.trail.length < 4) {
+    ctx.font = '600 15px Segoe UI, Arial, sans-serif';
+    ctx.fillStyle = 'rgba(233,251,255,0.8)';
+    ctx.fillText('drag to draw · gold scores · crystal & shards cost lives', W / 2, H - 36);
+  }
+  ctx.restore();
+
+  if (s.flash > 0) {
+    ctx.fillStyle = `rgba(255,60,120,${s.flash * 0.35})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ---------- React shell ----------
+function App() {
+  const canvasRef = useRef(null);
+  const stageRef = useRef(null);
+  const S = useRef(null);
+  const [phase, setPhase] = useState('menu');
+  const [hud, setHud] = useState({ score: 0, lives: MAX_LIVES, mult: 1, best: loadBest(), streak: 0 });
+  const [finalBest, setFinalBest] = useState(loadBest());
+
+  const setPh = p => { window.__game.phase = p; setPhase(p); };
+
+  const startGame = () => {
+    ensureAudio();
+    const s = newState();
+    s.phase = 'playing';
+    S.current = s;
+    window.__game.score = 0;
+    setHud(h => ({ ...h, score: 0, lives: MAX_LIVES, mult: 1, streak: 0 }));
+    setPh('playing');
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current, stage = stageRef.current;
+    const ctx = canvas.getContext('2d');
+    let dpr = 1;
+    const resize = () => {
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      const r = stage.getBoundingClientRect();
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      ctx.setTransform(canvas.width / LW, 0, 0, canvas.height / LH, 0, 0);
+    };
+    resize();
+    window.addEventListener('resize', resize);
+    S.current = newState();
+
+    let last = performance.now(), raf;
+    let hudSnap = '';
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const s = S.current;
+      if (s) {
+        step(s, dt);
+        for (const ev of s.events) {
+          sfx(ev);
+          if (ev === 'over') {
+            const best = Math.max(loadBest(), s.score);
+            saveBest(best);
+            window.__game.best = best;
+            setFinalBest(best);
+            setHud(h => ({ ...h, best }));
+            setPh('over');
+          }
+        }
+        s.events.length = 0;
+
+        // keep the test contract live
+        const r = stage.getBoundingClientRect();
+        const sx = r.width / LW, sy = r.height / LH;
+        window.__game.score = s.score;
+        window.__game.lives = s.lives;
+        window.__game.W = LW; window.__game.H = LH;
+        window.__game.head = { x: r.left + s.head.x * sx, y: r.top + s.head.y * sy };
+        window.__game.orbs = s.orbs.map(o => ({ x: r.left + o.x * sx, y: r.top + o.y * sy, r: ORB_R }));
+        window.__game.shards = s.shards.map(o => ({ x: r.left + o.x * sx, y: r.top + o.y * sy, r: SHARD_R }));
+        window.__game.crystal = s.trail
+          .filter(p => s.t - p.t >= hardenAt(clamp(s.t / 120, 0, 1)))
+          .map(p => ({ x: r.left + p.x * sx, y: r.top + p.y * sy }));
+
+        const snap = `${s.score}|${s.lives}|${s.mult}|${s.streak}`;
+        if (snap !== hudSnap) {
+          hudSnap = snap;
+          setHud(h => ({ ...h, score: s.score, lives: s.lives, mult: s.mult, streak: s.streak }));
+        }
+        drawScene(ctx, s, now);
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('resize', resize); };
+  }, []);
+
+  const localPt = e => {
+    const r = stageRef.current.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * LW / r.width, y: (e.clientY - r.top) * LH / r.height };
+  };
+  const onDown = e => {
+    const s = S.current;
+    if (!s || s.phase !== 'playing') return;
+    e.preventDefault();
+    ensureAudio();
+    s.down = true;
+    s.target = localPt(e);
+    try { canvasRef.current.setPointerCapture(e.pointerId); } catch (_) {}
+  };
+  const onMove = e => {
+    const s = S.current;
+    if (s && s.down) s.target = localPt(e);
+  };
+  const onUp = () => { if (S.current) S.current.down = false; };
+
+  const playing = phase === 'playing';
+  return (
+    <div className="stage" ref={stageRef}>
+      <canvas ref={canvasRef}
+        onPointerDown={onDown} onPointerMove={onMove}
+        onPointerUp={onUp} onPointerCancel={onUp} onLostPointerCapture={onUp} />
+
+      {playing && (
+        <div className="hud">
+          <div>
+            <div className="lbl">REAGENT</div>
+            <div className="big" data-testid="score">{hud.score}</div>
+            <div className="sub">best {Math.max(hud.best, hud.score)}</div>
+          </div>
+          <div className="right">
+            <div className="hearts" data-testid="lives">{'♥'.repeat(Math.max(0, hud.lives))}</div>
+            <div className="mult" data-testid="multiplier">{hud.streak > 0 ? `x${hud.mult} chain` : ''}</div>
+          </div>
+        </div>
+      )}
+
+      {phase === 'menu' && (
+        <div className="center">
+          <h1 className="title">SINTER THREAD</h1>
+          <p className="line">Drag to draw a thread. Catch gold. Your old line hardens into crystal: don't touch it. Shards fall, and stillness gets you hit.</p>
+          <button className="start-btn" data-testid="start-btn" onClick={startGame}>START</button>
+        </div>
+      )}
+
+      {phase === 'over' && (
+        <div className="center">
+          <div className="lbl" style={{ letterSpacing: 4, opacity: .7 }}>RUN OVER</div>
+          <div className="big" style={{ fontSize: 56, margin: '10px 0 18px' }} data-testid="final-score">{window.__game.score}</div>
+          <p className="stats">best <b>{finalBest}</b></p>
+          <button className="start-btn" data-testid="start-btn" onClick={startGame}>RESTART</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
