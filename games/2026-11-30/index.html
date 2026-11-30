@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Eruption Beat</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #030206; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(100vw, calc(100vh * 0.5625)); aspect-ratio: 9 / 16;
+    overflow: hidden; background: #07030c; touch-action: none;
+    box-shadow: 0 0 40px rgba(255,122,26,0.15);
+  }
+  .stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  }
+  .play {
+    position: absolute; left: 0; right: 0; top: 0; height: 86.25%;
+    touch-action: none; cursor: crosshair;
+  }
+  .hud {
+    position: absolute; top: 10px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    pointer-events: none; color: #fff1e6; text-shadow: 0 0 10px rgba(255,122,26,0.7);
+  }
+  .lbl { font-size: 11px; letter-spacing: 3px; opacity: .7; }
+  .big { font-size: 34px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .right { text-align: right; }
+  .hearts { font-size: 22px; color: #ff4d6d; text-shadow: 0 0 10px #ff4d6d; letter-spacing: 3px; }
+  .pot { font-size: 15px; font-weight: 700; color: #ffb347; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .mult { font-size: 15px; font-weight: 700; color: #ffd23f; margin-top: 2px; }
+  .bankbar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 13.75%;
+    display: flex; align-items: center; justify-content: center; padding: 0 12px;
+  }
+  .bank {
+    pointer-events: auto; width: 100%; min-height: 52px; border-radius: 14px;
+    border: 2px solid #ff7a1a; background: rgba(255,122,26,0.14); color: #ffd23f;
+    font: 800 17px 'Segoe UI', Arial, sans-serif; letter-spacing: 2px;
+    box-shadow: 0 0 18px rgba(255,122,26,0.35); cursor: pointer; touch-action: manipulation;
+  }
+  .bank:disabled { opacity: .4; border-color: #5a3a2a; color: #a08070; box-shadow: none; cursor: default; }
+  .center {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    padding: 24px; pointer-events: none; color: #fff1e6;
+    background: radial-gradient(ellipse at center, rgba(7,3,12,0.5), rgba(7,3,12,0.92) 70%);
+  }
+  .title {
+    font-size: 38px; font-weight: 900; letter-spacing: 2px; margin: 0 0 14px;
+    background: linear-gradient(90deg, #ffd23f, #ff4d6d, #ff7a1a, #ffd23f);
+    background-size: 300% 100%; -webkit-background-clip: text; background-clip: text;
+    color: transparent; animation: shimmer 4s linear infinite;
+    filter: drop-shadow(0 0 12px rgba(255,122,26,0.5));
+  }
+  @keyframes shimmer { from { background-position: 0% 50%; } to { background-position: 300% 50%; } }
+  .line { font-size: 16px; line-height: 1.45; max-width: 300px; margin: 0 0 22px; opacity: .9; }
+  .stats { font-size: 15px; margin: 0 0 18px; line-height: 1.7; }
+  .stats b { color: #ffd23f; font-size: 22px; }
+  button.start-btn {
+    pointer-events: auto; min-width: 200px; min-height: 52px; padding: 12px 28px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #07030c;
+    background: linear-gradient(135deg, #ffd23f, #ff7a1a); border: 0; border-radius: 999px;
+    box-shadow: 0 0 24px rgba(255,122,26,0.6); cursor: pointer; font-family: inherit;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// ---- logical space (9:16) -------------------------------------------------
+const W = 360, H = 640, PLAY_H = 552;
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+const TRACK_Y = 262, RING_X = 84, RING_R = 40;
+const HIT_HALF = 50, PERFECT_HALF = 12, PASS_X = RING_X - HIT_HALF - 6;
+const NOTE_R = 22, SPAWN_X = W + 34, SWIPE_MIN = 30;
+const DIRS = ['up', 'right', 'down', 'left'];
+const ANG = { up: -Math.PI / 2, right: 0, down: Math.PI / 2, left: Math.PI };
+const RGB = { up: '255,210,63', right: '181,123,255', down: '255,77,141', left: '63,246,255', bomb: '255,59,31', alert: '255,110,96', white: '255,255,255' };
+const BEST_KEY = 'arcade.2026-11-30.best';
+const DT_MAX = 0.05;
+
+window.__game = { phase: 'menu', score: 0 };
+
+// Escalation: notes speed up over two minutes, spacing tightens, decoys appear.
+const speedAt = t => 150 + 150 * Math.min(1, t / 120);
+const gapAt = t => 1.15 - 0.6 * Math.min(1, t / 100);
+const bombChance = t => (t < 8 ? 0 : Math.min(0.3, 0.12 + t / 400));
+
+const loadBest = () => { try { return parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0; } catch (_) { return 0; } };
+
+function glowSprite(rgb) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+  grd.addColorStop(0, `rgba(${rgb},0.95)`);
+  grd.addColorStop(0.35, `rgba(${rgb},0.35)`);
+  grd.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 96, 96);
+  return c;
+}
+const SPR = {
+  up: glowSprite(RGB.up), right: glowSprite(RGB.right),
+  down: glowSprite(RGB.down), left: glowSprite(RGB.left),
+  bomb: glowSprite(RGB.bomb), white: glowSprite(RGB.white),
+};
+
+// ---- audio (created on first input) ----------------------------------------
+let AC = null;
+function ensureAudio() {
+  try {
+    if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+    if (AC.state === 'suspended') AC.resume();
+  } catch (_) {}
+}
+function tone(freq, dur, type = 'sine', vol = 0.12, slide = 1, delay = 0) {
+  if (!AC || AC.state !== 'running') return;
+  const t = AC.currentTime + delay;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slide !== 1) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  o.connect(g).connect(AC.destination);
+  o.start(t);
+  o.stop(t + dur + 0.05);
+}
+
+// ---- mutable game state (never React state: the loop runs every frame) ----
+const S = {
+  phase: 'menu', ctx: null, stageEl: null, playEl: null,
+  t: 0, score: 0, pot: 0, streak: 0, mult: 1, lives: 3, best: 0,
+  notes: [], parts: [], texts: [], embers: [], spawnIn: 1.2, uid: 1,
+  shake: 0, flash: 0, flashRGB: RGB.bomb, ptr: null,
+};
+const ui = { setPh: () => {}, sync: () => {}, setBest: () => {} };
+
+function setPhase(p) {
+  S.phase = p;
+  window.__game.phase = p;
+  ui.setPh(p);
+}
+function sync() { ui.sync(); }
+
+function burst(x, y, rgb, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.7);
+    const life = 0.45 + Math.random() * 0.45;
+    S.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, l: life, m: life, rgb, s: 2 + Math.random() * 3 });
+  }
+  if (S.parts.length > 400) S.parts.splice(0, S.parts.length - 400);
+}
+function addText(str, x, y, rgb) { S.texts.push({ str, x, y, l: 1, rgb }); }
+
+// ---- game rules -------------------------------------------------------------
+function startGame() {
+  ensureAudio();
+  Object.assign(S, {
+    t: 0, score: 0, pot: 0, streak: 0, mult: 1, lives: 3,
+    notes: [], parts: [], texts: [], spawnIn: 1.2, shake: 0, flash: 0, ptr: null,
+  });
+  window.__game.score = 0;
+  setPhase('playing');
+  sync();
+}
+
+function endGame() {
+  setPhase('over');
+  S.best = Math.max(S.best, S.score);
+  try { localStorage.setItem(BEST_KEY, String(S.best)); } catch (_) {}
+  window.__game.best = S.best;
+  window.__game.score = S.score;
+  ui.setBest(S.best);
+  tone(120, 0.7, 'sawtooth', 0.14, 0.2);
+  sync();
+}
+
+// Miss, wrong swipe or bomb swipe: one life, and the unbanked pot is gone.
+function loseLife() {
+  if (S.phase !== 'playing') return;
+  const lost = S.pot;
+  S.lives -= 1;
+  S.pot = 0; S.streak = 0; S.mult = 1;
+  S.shake = Math.max(S.shake, 0.6);
+  S.flash = 0.45; S.flashRGB = RGB.bomb;
+  tone(150, 0.35, 'sawtooth', 0.12, 0.5);
+  if (lost > 0) addText(`POT ${lost} LOST`, W / 2, TRACK_Y + 90, RGB.alert);
+  if (S.lives <= 0) { sync(); endGame(); return; }
+  sync();
+}
+
+function swipe(dir) {
+  if (S.phase !== 'playing') return;
+  let hit = null;
+  for (const n of S.notes) {
+    if (Math.abs(n.x - RING_X) <= HIT_HALF && (!hit || Math.abs(n.x - RING_X) < Math.abs(hit.x - RING_X))) hit = n;
+  }
+  if (!hit) { tone(520, 0.05, 'triangle', 0.04); return; } // nothing in the ring: no penalty
+  S.notes = S.notes.filter(n => n !== hit);
+
+  if (hit.bomb) {
+    burst(RING_X, TRACK_Y, RGB.bomb, 36, 280);
+    addText('BOOM', RING_X + 20, TRACK_Y - 44, RGB.alert);
+    S.shake = 0.9;
+    tone(110, 0.5, 'square', 0.15, 0.3);
+    loseLife();
+    return;
+  }
+  if (hit.dir !== dir) {
+    burst(RING_X, TRACK_Y, RGB.white, 16, 200);
+    addText('WRONG WAY', RING_X + 20, TRACK_Y - 44, RGB.white);
+    loseLife();
+    return;
+  }
+
+  const perfect = Math.abs(hit.x - RING_X) <= PERFECT_HALF;
+  S.streak += 1;
+  S.mult = Math.min(6, 1 + Math.floor(S.streak / 4));
+  const pts = 100 * S.mult * (perfect ? 2 : 1);
+  S.pot += pts;
+  burst(RING_X, TRACK_Y, RGB[dir], perfect ? 34 : 18, 260);
+  addText(perfect ? `PERFECT +${pts}` : `+${pts}`, RING_X + 30, TRACK_Y - 46, RGB[dir]);
+  S.shake = Math.max(S.shake, perfect ? 0.25 : 0.12);
+  tone(440 * Math.pow(2, Math.min(S.streak, 14) / 12), 0.12, 'triangle', 0.12);
+  if (perfect) tone(880, 0.18, 'sine', 0.06, 1, 0.03);
+  sync();
+}
+
+// Banking locks the pot into the score but resets the multiplier.
+function bank() {
+  if (S.phase !== 'playing' || S.pot <= 0) return;
+  ensureAudio();
+  const gained = S.pot;
+  S.score += gained;
+  S.pot = 0; S.streak = 0; S.mult = 1;
+  window.__game.score = S.score;
+  addText(`BANKED +${gained}`, W / 2, PLAY_H - 30, RGB.up);
+  burst(W / 2, PLAY_H + 20, RGB.up, 24, 220);
+  tone(523, 0.12, 'triangle', 0.1);
+  tone(659, 0.12, 'triangle', 0.1, 1, 0.09);
+  tone(784, 0.2, 'triangle', 0.1, 1, 0.18);
+  sync();
+}
+
+function update(dt) {
+  S.t += dt;
+  S.spawnIn -= dt;
+  if (S.spawnIn <= 0) {
+    S.notes.push({ id: S.uid++, x: SPAWN_X, dir: DIRS[Math.floor(Math.random() * 4)], bomb: Math.random() < bombChance(S.t) });
+    S.spawnIn = gapAt(S.t) * (0.85 + Math.random() * 0.3);
+  }
+  const sp = speedAt(S.t);
+  for (const n of S.notes) n.x -= sp * dt;
+
+  const gone = S.notes.filter(n => n.x < PASS_X);
+  if (gone.length) {
+    S.notes = S.notes.filter(n => n.x >= PASS_X);
+    for (const n of gone) {
+      if (n.bomb) {
+        // a decoy that drifts past untouched is harmless
+        burst(RING_X, TRACK_Y, RGB.white, 6, 80);
+      } else {
+        addText('MISS', RING_X + 10, TRACK_Y - 44, RGB.alert);
+        burst(RING_X, TRACK_Y, RGB.bomb, 14, 160);
+        loseLife();
+      }
+    }
+  }
+}
+
+function updateFx(dt) {
+  for (const p of S.parts) {
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vx *= 0.96; p.vy = p.vy * 0.96 + 40 * dt;
+    p.l -= dt;
+  }
+  S.parts = S.parts.filter(p => p.l > 0);
+  for (const e of S.texts) { e.y -= 36 * dt; e.l -= dt * 1.1; }
+  S.texts = S.texts.filter(e => e.l > 0);
+  if (S.embers.length < 45 && Math.random() < 0.5) {
+    S.embers.push({ x: Math.random() * W, y: PLAY_H + 6, vy: -(30 + Math.random() * 50), w: Math.random() * 2 - 1, l: 1 + Math.random() * 2.5, s: 1 + Math.random() * 2 });
+  }
+  for (const e of S.embers) { e.y += e.vy * dt; e.x += e.w * dt * 12; e.l -= dt; }
+  S.embers = S.embers.filter(e => e.l > 0 && e.y > -10);
+  S.shake = Math.max(0, S.shake - dt * 2.5);
+  S.flash = Math.max(0, S.flash - dt * 2.2);
+}
+
+// Read-only state for bots and tests (page coordinates).
+function publish() {
+  const el = S.stageEl;
+  if (!el) return;
+  const r = el.getBoundingClientRect(), k = r.width / W;
+  const P = (x, y) => ({ x: r.left + x * k, y: r.top + y * k });
+  const ring = P(RING_X, TRACK_Y);
+  window.__game.ring = { x: ring.x, y: ring.y, r: RING_R * k, hit: HIT_HALF * k };
+  window.__game.notes = S.notes.map(n => {
+    const p = P(n.x, TRACK_Y);
+    return { x: p.x, y: p.y, dir: n.dir, bomb: n.bomb };
+  });
+  window.__game.pot = S.pot;
+  window.__game.lives = S.lives;
+  if (S.playEl) {
+    const a = S.playEl.getBoundingClientRect();
+    window.__game.area = { x: a.left, y: a.top, w: a.width, h: a.height };
+  }
+}
+
+// ---- rendering -------------------------------------------------------------
+function draw(now) {
+  const g = S.ctx;
+  if (!g) return;
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  g.fillStyle = '#07030c';
+  g.fillRect(0, 0, W, H);
+
+  const pulse = 0.5 + 0.5 * Math.sin(now / 350);
+  const lg = g.createLinearGradient(0, PLAY_H - 170, 0, PLAY_H);
+  lg.addColorStop(0, 'rgba(255,90,20,0)');
+  lg.addColorStop(1, `rgba(255,120,30,${0.18 + 0.1 * pulse})`);
+  g.fillStyle = lg;
+  g.fillRect(0, PLAY_H - 170, W, 170);
+  g.fillStyle = '#12060c';
+  g.fillRect(0, PLAY_H, W, H - PLAY_H);
+  g.fillStyle = `rgba(255,122,26,${0.5 + 0.3 * pulse})`;
+  g.fillRect(0, PLAY_H, W, 2);
+
+  const sx = S.shake > 0 ? (Math.random() * 2 - 1) * S.shake * 9 : 0;
+  const sy = S.shake > 0 ? (Math.random() * 2 - 1) * S.shake * 9 : 0;
+  g.save();
+  g.translate(sx, sy);
+
+  for (const e of S.embers) {
+    g.globalAlpha = Math.min(1, e.l) * 0.8;
+    g.fillStyle = '#ffb347';
+    g.beginPath(); g.arc(e.x, e.y, e.s, 0, Math.PI * 2); g.fill();
+  }
+  g.globalAlpha = 1;
+
+  // track with chevrons that scroll toward the ring
+  const sp = speedAt(S.t), off = (S.t * sp) % 28;
+  g.strokeStyle = 'rgba(255,255,255,0.14)';
+  g.lineWidth = 2;
+  g.beginPath(); g.moveTo(RING_X, TRACK_Y); g.lineTo(W, TRACK_Y); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,0.22)';
+  g.beginPath();
+  for (let x = W - off; x > RING_X + RING_R; x -= 28) {
+    g.moveTo(x - 4, TRACK_Y - 5); g.lineTo(x, TRACK_Y); g.lineTo(x - 4, TRACK_Y + 5);
+  }
+  g.stroke();
+
+  // the strike ring: lights when a note is hittable, pulses red when a decoy is in it
+  const inWin = S.notes.some(n => !n.bomb && Math.abs(n.x - RING_X) <= HIT_HALF);
+  const bombWin = S.notes.some(n => n.bomb && Math.abs(n.x - RING_X) <= HIT_HALF + 30);
+  if (inWin) { g.globalAlpha = 0.5; g.drawImage(SPR.white, RING_X - 60, TRACK_Y - 60, 120, 120); }
+  if (bombWin) { g.globalAlpha = 0.5 + 0.5 * pulse; g.drawImage(SPR.bomb, RING_X - 64, TRACK_Y - 64, 128, 128); }
+  g.globalAlpha = 1;
+  g.beginPath();
+  g.arc(RING_X, TRACK_Y, RING_R, 0, Math.PI * 2);
+  g.strokeStyle = bombWin ? `rgba(${RGB.bomb},${0.6 + 0.4 * pulse})` : inWin ? '#ffffff' : 'rgba(255,255,255,0.35)';
+  g.lineWidth = inWin || bombWin ? 4 : 2;
+  g.stroke();
+
+  for (const n of S.notes) {
+    const key = n.bomb ? 'bomb' : n.dir;
+    g.drawImage(SPR[key], n.x - 40, TRACK_Y - 40, 80, 80);
+    g.beginPath();
+    g.arc(n.x, TRACK_Y, NOTE_R, 0, Math.PI * 2);
+    g.fillStyle = '#0a0612'; g.fill();
+    g.lineWidth = 3; g.strokeStyle = `rgb(${RGB[key]})`; g.stroke();
+    if (n.bomb) {
+      g.beginPath();
+      g.moveTo(n.x - 9, TRACK_Y - 9); g.lineTo(n.x + 9, TRACK_Y + 9);
+      g.moveTo(n.x + 9, TRACK_Y - 9); g.lineTo(n.x - 9, TRACK_Y + 9);
+      g.lineWidth = 3; g.stroke();
+    } else {
+      const a = ANG[n.dir];
+      const b1 = a + 2.5, b2 = a - 2.5;
+      g.beginPath();
+      g.moveTo(n.x + Math.cos(a) * 12, TRACK_Y + Math.sin(a) * 12);
+      g.lineTo(n.x + Math.cos(b1) * 8, TRACK_Y + Math.sin(b1) * 8);
+      g.lineTo(n.x + Math.cos(b2) * 8, TRACK_Y + Math.sin(b2) * 8);
+      g.closePath();
+      g.fillStyle = `rgb(${RGB[key]})`; g.fill();
+    }
+  }
+
+  g.globalCompositeOperation = 'lighter';
+  for (const p of S.parts) {
+    const k = p.l / p.m;
+    g.globalAlpha = k;
+    g.fillStyle = `rgb(${p.rgb})`;
+    g.beginPath(); g.arc(p.x, p.y, p.s * (0.4 + 0.6 * k), 0, Math.PI * 2); g.fill();
+  }
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+
+  g.font = '800 18px "Segoe UI", Arial, sans-serif';
+  g.textAlign = 'center';
+  for (const e of S.texts) {
+    g.globalAlpha = Math.min(1, e.l * 1.5);
+    g.fillStyle = `rgb(${e.rgb})`;
+    g.fillText(e.str, e.x, e.y);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+
+  if (S.flash > 0) {
+    g.globalAlpha = S.flash * 0.4;
+    g.fillStyle = `rgb(${S.flashRGB})`;
+    g.fillRect(0, 0, W, H);
+    g.globalAlpha = 1;
+  }
+  publish();
+}
+
+// ---- React shell: HUD and overlays only --------------------------------------
+function App() {
+  const [phase, setPhaseState] = useState('menu');
+  const [hud, setHud] = useState({ score: 0, lives: 3, pot: 0, mult: 1 });
+  const [best, setBest] = useState(0);
+  const canvasRef = useRef(null), stageRef = useRef(null), playRef = useRef(null);
+
+  ui.setPh = setPhaseState;
+  ui.setBest = setBest;
+  ui.sync = () => setHud({ score: S.score, lives: S.lives, pot: S.pot, mult: S.mult });
+
+  useEffect(() => {
+    S.stageEl = stageRef.current;
+    S.playEl = playRef.current;
+    const cv = canvasRef.current;
+    cv.width = W * DPR; cv.height = H * DPR;
+    S.ctx = cv.getContext('2d');
+    S.best = loadBest();
+    setBest(S.best);
+
+    let last = performance.now(), raf;
+    const loop = now => {
+      const dt = Math.min(DT_MAX, (now - last) / 1000);
+      last = now;
+      if (S.phase === 'playing') update(dt);
+      updateFx(dt);
+      draw(now);
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+
+    const dirs = { ArrowUp: 'up', ArrowRight: 'right', ArrowDown: 'down', ArrowLeft: 'left' };
+    const onKey = e => {
+      if (S.phase !== 'playing') return;
+      if (dirs[e.code]) { e.preventDefault(); swipe(dirs[e.code]); }
+      else if (e.code === 'Space' || e.code === 'KeyB') { e.preventDefault(); bank(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const onDown = e => {
+    if (S.phase !== 'playing') return;
+    ensureAudio();
+    S.ptr = { id: e.pointerId, x: e.clientX, y: e.clientY, done: false };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+  };
+  const onMove = e => {
+    const q = S.ptr;
+    if (!q || q.done || q.id !== e.pointerId) return;
+    const dx = e.clientX - q.x, dy = e.clientY - q.y;
+    if (Math.hypot(dx, dy) < SWIPE_MIN) return;
+    q.done = true;
+    swipe(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  };
+  const onUp = () => { S.ptr = null; };
+  const bankTap = () => { ensureAudio(); bank(); };
+
+  return (
+    <div className="stage" ref={stageRef}>
+      <canvas ref={canvasRef} />
+      <div className="play" ref={playRef}
+        onPointerDown={onDown} onPointerMove={onMove}
+        onPointerUp={onUp} onPointerCancel={onUp} />
+
+      {phase === 'playing' && (
+        <div className="hud">
+          <div>
+            <div className="lbl">BANKED</div>
+            <div className="big" data-testid="score">{hud.score}</div>
+          </div>
+          <div className="right">
+            <div className="hearts" data-testid="lives">{'♥'.repeat(Math.max(0, hud.lives))}</div>
+            <div className="pot" data-testid="pot">AT RISK {hud.pot}</div>
+            <div className="mult">{hud.mult > 1 ? `×${hud.mult}` : ''}</div>
+          </div>
+        </div>
+      )}
+
+      <div className="bankbar">
+        <button className="bank" data-testid="bank-btn"
+          style={{ visibility: phase === 'playing' ? 'visible' : 'hidden' }}
+          disabled={hud.pot <= 0}
+          onPointerDown={bankTap} onClick={bank}>
+          {hud.pot > 0 ? `BANK ${hud.pot}` : 'BANK — NOTHING AT RISK'}
+        </button>
+      </div>
+
+      {phase === 'menu' && (
+        <div className="center">
+          <h1 className="title">ERUPTION BEAT</h1>
+          <p className="line">Swipe the arrow in the ring as each note arrives. Bank your pot before a miss wipes it.</p>
+          <button className="start-btn" data-testid="start-btn" onClick={startGame}>START</button>
+        </div>
+      )}
+      {phase === 'over' && (
+        <div className="center">
+          <div className="lbl">ERUPTED</div>
+          <div className="big" style={{ fontSize: 56, margin: '10px 0 18px' }} data-testid="final-score">{hud.score}</div>
+          <div className="stats">Best <b>{best}</b></div>
+          <button className="start-btn" data-testid="start-btn" onClick={startGame}>RESTART</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
