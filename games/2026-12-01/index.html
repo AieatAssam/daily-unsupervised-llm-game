@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Downbeat Net</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #020309; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(100vw, calc(100vh * 0.5625)); aspect-ratio: 9 / 16;
+    overflow: hidden; background: #07031a; touch-action: none;
+    box-shadow: 0 0 40px rgba(63,246,255,0.12);
+  }
+  .stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none;
+  }
+  .center {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    padding: 24px; pointer-events: none; color: #e9fbff;
+    background: radial-gradient(ellipse at center, rgba(7,3,26,0.55), rgba(7,3,26,0.92) 72%);
+  }
+  .title {
+    font-size: 40px; font-weight: 900; letter-spacing: 2px; margin: 0 0 14px; line-height: 1.05;
+    background: linear-gradient(90deg, #3ff6ff, #b57bff, #ffd23f, #3ff6ff);
+    background-size: 300% 100%; -webkit-background-clip: text; background-clip: text;
+    color: transparent; animation: shimmer 4s linear infinite;
+    filter: drop-shadow(0 0 12px rgba(63,246,255,0.5));
+  }
+  @keyframes shimmer { from { background-position: 0% 50%; } to { background-position: 300% 50%; } }
+  .line { font-size: 16px; line-height: 1.45; max-width: 300px; margin: 0 0 24px; opacity: .9; }
+  .stats { font-size: 15px; margin: 0 0 20px; line-height: 1.7; }
+  .stats b { color: #ffd23f; font-size: 22px; }
+  .new { color: #3ff6ff; font-weight: 800; letter-spacing: 2px; margin-left: 6px; }
+  button.start-btn {
+    pointer-events: auto; min-width: 200px; min-height: 52px; padding: 12px 28px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #07031a;
+    background: linear-gradient(135deg, #3ff6ff, #b57bff); border: 0; border-radius: 999px;
+    box-shadow: 0 0 22px rgba(63,246,255,0.6), 0 0 40px rgba(181,123,255,0.35);
+    cursor: pointer; font-family: inherit;
+  }
+  button.start-btn:active { transform: scale(0.94); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const GAME_ID = '2026-12-01';
+const BEST_KEY = `arcade.${GAME_ID}.best`;
+const LW = 360, LH = 640;               // logical playfield (9:16)
+const LANES = 3, LANE_W = LW / LANES;
+const PODY = 572;                       // cannon row
+const CORE_Y = 612;                     // drones reaching this line leak
+const NET_H = 250;
+const NET_TOP = PODY - NET_H;           // a net catches drones from here down to the core
+const CHARGE = 0.3;                     // seconds of hold before a cannon is ready
+const WIN = 0.11;                       // release is on-beat within ±WIN seconds
+const MAX_LIVES = 3;
+const LANE_COL = ['#3ff6ff', '#ffd23f', '#b57bff'];
+const ENEMY = '#ff4d8d';
+const TAU = Math.PI * 2;
+
+window.__game = { phase: 'menu', score: 0 };
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const rand = (a, b) => a + Math.random() * (b - a);
+const laneX = i => LANE_W * (i + 0.5);
+const period = t => lerp(0.74, 0.46, clamp(t / 110, 0, 1));   // beat gap shrinks: 86 → 130 BPM
+const droneSpeed = t => Math.min(160, 80 + t * 0.9);
+const spawnGap = t => Math.max(0.5, 1.1 - t / 60);
+const hexA = (hex, a) => {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${clamp(a, 0, 1)})`;
+};
+const loadBest = () => { try { return parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0; } catch (_) { return 0; } };
+const saveBest = v => { try { localStorage.setItem(BEST_KEY, String(v)); } catch (_) {} };
+
+// ---------- audio (created on first input) ----------
+let AC = null;
+function ensureAudio() {
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) { return; } }
+  if (AC && AC.state === 'suspended') AC.resume();
+}
+function tone(f1, f2, dur, type, vol) {
+  if (!AC) return;
+  const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = type;
+  o.frequency.setValueAtTime(f1, t);
+  o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(AC.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function sfx(kind, n = 1) {
+  if (kind === 'beat') tone(1100, 820, 0.06, 'sine', 0.05);
+  else if (kind === 'charge') tone(300, 700, 0.3, 'triangle', 0.05);
+  else if (kind === 'catch') tone(560 + 90 * n, 1180 + 90 * n, 0.16, 'triangle', 0.13);
+  else if (kind === 'fizzle') tone(200, 90, 0.2, 'square', 0.06);
+  else if (kind === 'empty') tone(260, 170, 0.18, 'triangle', 0.08);
+  else if (kind === 'leak') tone(190, 45, 0.4, 'sawtooth', 0.2);
+  else if (kind === 'over') tone(320, 40, 0.9, 'sawtooth', 0.22);
+}
+
+// ---------- state ----------
+let S = null;
+function newState() {
+  return {
+    phase: 'menu', t: 0,
+    lastBeat: -9, nextBeat: 1.0, pulse: 0,
+    drones: [], parts: [], pops: [], nets: [],
+    spawnT: 0.8, lives: MAX_LIVES, score: 0, best: loadBest(),
+    streak: 0, mult: 1,
+    hold: null, holdT: 0, kbLane: 1,
+    shake: 0, flash: 0, nextId: 1,
+  };
+}
+S = newState();
+
+let notify = () => {};
+
+const inWindow = () => Math.min(Math.abs(S.t - S.lastBeat), Math.abs(S.nextBeat - S.t)) <= WIN;
+
+function burst(x, y, color, n, speed = 160) {
+  for (let i = 0; i < n && S.parts.length < 300; i++) {
+    const a = rand(0, TAU), v = rand(0.3, 1) * speed;
+    S.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: rand(0.35, 0.7), max: 0.7, color, size: rand(1.5, 3.5) });
+  }
+}
+function pop(x, y, text, color) { S.pops.push({ x, y, text, color, life: 0.9 }); }
+
+function spawn() {
+  S.drones.push({ id: S.nextId++, lane: Math.floor(Math.random() * LANES), y: -20, v: droneSpeed(S.t) * rand(0.9, 1.1), wob: rand(0, TAU) });
+}
+
+function gameOver() {
+  if (S.phase !== 'playing') return;
+  S.phase = 'over'; S.hold = null;
+  const prev = loadBest();
+  const best = Math.max(prev, S.score);
+  saveBest(best);
+  S.best = best;
+  sfx('over');
+  notify({ phase: 'over', score: S.score, best, newBest: S.score > 0 && S.score > prev });
+}
+
+function leak(d) {
+  S.lives--; S.streak = 0; S.mult = 1;
+  S.shake = 0.4; S.flash = 0.5;
+  burst(laneX(d.lane), CORE_Y - 4, ENEMY, 26, 220);
+  pop(laneX(d.lane), CORE_Y - 34, 'LEAK', ENEMY);
+  sfx('leak');
+  if (S.lives <= 0) gameOver();
+}
+
+function fizzle(lane, why) {
+  S.streak = 0; S.mult = 1;
+  S.nets.push({ lane, life: 0.3, ok: false, fizz: true });
+  pop(laneX(lane), PODY - 44, why, '#ff8a8a');
+  sfx('fizzle');
+}
+
+function fire(lane) {
+  const hit = S.drones.filter(d => d.lane === lane && d.y >= NET_TOP);
+  S.nets.push({ lane, life: 0.45, ok: hit.length > 0 });
+  if (!hit.length) {
+    S.streak = 0; S.mult = 1;
+    pop(laneX(lane), PODY - 44, 'EMPTY NET', '#9a9ab8');
+    sfx('empty');
+    return;
+  }
+  S.drones = S.drones.filter(d => !hit.includes(d));
+  const n = hit.length;
+  S.streak += n;
+  S.mult = Math.min(5, 1 + Math.floor(S.streak / 6));
+  const gain = (10 * n + 5 * (n - 1)) * S.mult;
+  S.score += gain;
+  S.best = Math.max(S.best, S.score);
+  hit.forEach(d => burst(laneX(lane), d.y, LANE_COL[lane], 14, 190));
+  pop(laneX(lane), PODY - 50, '+' + gain + (n > 1 ? '  x' + n : ''), LANE_COL[lane]);
+  S.shake = Math.max(S.shake, 0.05 * n);
+  sfx('catch', n);
+}
+
+function beginHold(lane) {
+  if (S.phase !== 'playing' || S.hold !== null) return;
+  ensureAudio();
+  S.hold = lane; S.holdT = 0;
+  sfx('charge');
+}
+
+function endHold() {
+  if (S.hold === null) return;
+  const lane = S.hold;
+  S.hold = null;
+  if (S.phase !== 'playing') return;
+  if (S.holdT < CHARGE) fizzle(lane, 'NOT CHARGED');
+  else if (!inWindow()) fizzle(lane, 'OFF BEAT');
+  else fire(lane);
+}
+
+function startGame() {
+  ensureAudio();
+  S = newState();
+  S.phase = 'playing';
+  notify({ phase: 'playing', score: 0, best: S.best, newBest: false });
+}
+
+function step(dt) {
+  S.t += dt;
+  S.pulse = Math.max(0, S.pulse - dt * 3);
+  if (S.t >= S.nextBeat) {
+    S.lastBeat = S.nextBeat;
+    S.nextBeat += period(S.t);
+    S.pulse = 1;
+    sfx('beat');
+  }
+  if (S.hold !== null) S.holdT += dt;
+
+  S.spawnT -= dt;
+  if (S.spawnT <= 0) { spawn(); S.spawnT = spawnGap(S.t) * rand(0.8, 1.2); }
+
+  for (const d of S.drones) d.y += d.v * dt;
+  const arrived = S.drones.filter(d => d.y >= CORE_Y);
+  if (arrived.length) {
+    S.drones = S.drones.filter(d => d.y < CORE_Y);
+    for (const d of arrived) { leak(d); if (S.phase !== 'playing') return; }
+  }
+
+  for (const p of S.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96; p.life -= dt; }
+  S.parts = S.parts.filter(p => p.life > 0);
+  for (const p of S.pops) { p.y -= 34 * dt; p.life -= dt; }
+  S.pops = S.pops.filter(p => p.life > 0);
+  for (const n of S.nets) n.life -= dt;
+  S.nets = S.nets.filter(n => n.life > 0);
+  S.shake = Math.max(0, S.shake - dt);
+  S.flash = Math.max(0, S.flash - dt);
+}
+
+// ---------- rendering ----------
+const sprites = {};
+function glowSprite(key, color, half) {
+  const c = document.createElement('canvas');
+  c.width = c.height = half * 2;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(half, half, 0, half, half, half);
+  grd.addColorStop(0, hexA(color, 0.9));
+  grd.addColorStop(0.35, hexA(color, 0.35));
+  grd.addColorStop(1, hexA(color, 0));
+  g.fillStyle = grd;
+  g.fillRect(0, 0, half * 2, half * 2);
+  sprites[key] = c;
+}
+glowSprite('enemy', ENEMY, 24);
+LANE_COL.forEach((c, i) => glowSprite('lane' + i, c, 30));
+
+function draw(ctx) {
+  ctx.save();
+  if (S.shake > 0) ctx.translate(rand(-1, 1) * S.shake * 16, rand(-1, 1) * S.shake * 16);
+
+  const bg = ctx.createLinearGradient(0, 0, 0, LH);
+  bg.addColorStop(0, '#07031a'); bg.addColorStop(1, '#140829');
+  ctx.fillStyle = bg;
+  ctx.fillRect(-20, -20, LW + 40, LH + 40);
+
+  // scrolling grid, speed tied to game time so it reads as motion
+  ctx.strokeStyle = 'rgba(63,246,255,0.06)'; ctx.lineWidth = 1;
+  const off = (S.t * 40) % 40;
+  ctx.beginPath();
+  for (let y = off; y < LH; y += 40) { ctx.moveTo(0, y); ctx.lineTo(LW, y); }
+  ctx.stroke();
+
+  // net bands per lane; brighter while a ready cannon is in its beat window
+  for (let i = 0; i < LANES; i++) {
+    const ready = S.hold === i && S.holdT >= CHARGE && inWindow();
+    ctx.fillStyle = hexA(LANE_COL[i], ready ? 0.2 : 0.045);
+    ctx.fillRect(i * LANE_W + 3, NET_TOP, LANE_W - 6, CORE_Y - NET_TOP);
+  }
+  ctx.setLineDash([4, 8]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+  ctx.beginPath();
+  for (let i = 1; i < LANES; i++) { ctx.moveTo(i * LANE_W, 0); ctx.lineTo(i * LANE_W, CORE_Y); }
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // core line at the bottom
+  const flash = S.flash;
+  ctx.fillStyle = flash > 0 ? hexA(ENEMY, 0.25 + flash) : hexA('#3ff6ff', 0.1 + S.pulse * 0.15);
+  ctx.fillRect(0, CORE_Y, LW, LH - CORE_Y);
+  ctx.fillStyle = flash > 0 ? ENEMY : '#3ff6ff';
+  ctx.fillRect(0, CORE_Y, LW, 3);
+  ctx.font = 'bold 10px Segoe UI, Arial'; ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(233,251,255,0.55)';
+  ctx.fillText('CORE', LW / 2, CORE_Y + 16);
+
+  // nets (short-lived visual of the last shot)
+  ctx.globalCompositeOperation = 'lighter';
+  for (const n of S.nets) {
+    const a = n.life / 0.45;
+    const col = n.ok ? LANE_COL[n.lane] : ENEMY;
+    const x0 = n.lane * LANE_W + 8, w = LANE_W - 16;
+    ctx.fillStyle = hexA(col, (n.fizz ? 0.1 : 0.22) * a);
+    ctx.fillRect(x0, NET_TOP, w, PODY - NET_TOP);
+    ctx.strokeStyle = hexA(col, 0.6 * a); ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let y = NET_TOP; y <= PODY; y += 14) { ctx.moveTo(x0, y); ctx.lineTo(x0 + w, y); }
+    ctx.stroke();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // cannons
+  for (let i = 0; i < LANES; i++) {
+    const cx = laneX(i), col = LANE_COL[i];
+    const held = S.hold === i;
+    const ch = held ? clamp(S.holdT / CHARGE, 0, 1) : 0;
+    if (S.phase === 'playing' && held && ch >= 1 && inWindow()) {
+      ctx.setLineDash([6, 6]);
+      ctx.strokeStyle = hexA(col, 0.7); ctx.lineWidth = 2;
+      ctx.strokeRect(cx - LANE_W / 2 + 12, NET_TOP, LANE_W - 24, CORE_Y - NET_TOP);
+      ctx.setLineDash([]);
+    }
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(sprites['lane' + i], cx - 30, PODY - 30, 60, 60);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = hexA(col, 0.25 + (S.phase === 'playing' ? S.pulse : 0) * 0.6);
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, PODY, 22 + (1 - S.pulse) * 16, 0, TAU); ctx.stroke();
+    ctx.fillStyle = '#0b0820';
+    ctx.beginPath(); ctx.arc(cx, PODY, 18, 0, TAU); ctx.fill();
+    ctx.strokeStyle = col; ctx.lineWidth = 3;
+    ctx.stroke();
+    if (held) {
+      ctx.strokeStyle = ch >= 1 ? '#ffffff' : col; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.arc(cx, PODY, 27, -Math.PI / 2, -Math.PI / 2 + TAU * ch); ctx.stroke();
+    }
+  }
+
+  // drones
+  ctx.globalCompositeOperation = 'lighter';
+  for (const d of S.drones) {
+    const x = laneX(d.lane) + Math.sin(d.wob + S.t * 2.5) * 8;
+    ctx.drawImage(sprites.enemy, x - 24, d.y - 24, 48, 48);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  for (const d of S.drones) {
+    const x = laneX(d.lane) + Math.sin(d.wob + S.t * 2.5) * 8;
+    ctx.fillStyle = '#1a0614';
+    ctx.strokeStyle = ENEMY; ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, d.y - 11); ctx.lineTo(x + 9, d.y); ctx.lineTo(x, d.y + 11); ctx.lineTo(x - 9, d.y);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffd6e6';
+    ctx.fillRect(x - 1.5, d.y - 1.5, 3, 3);
+  }
+
+  // particles
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of S.parts) {
+    ctx.fillStyle = hexA(p.color, p.life / p.max);
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, TAU); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // score pops
+  ctx.textAlign = 'center'; ctx.font = 'bold 16px Segoe UI, Arial';
+  for (const p of S.pops) {
+    ctx.globalAlpha = clamp(p.life * 1.6, 0, 1);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+
+  // HUD
+  if (S.phase === 'playing' || S.phase === 'over') {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(233,251,255,0.7)'; ctx.font = 'bold 11px Segoe UI, Arial';
+    ctx.fillText('SCORE', 14, 22);
+    ctx.fillStyle = '#e9fbff'; ctx.font = '800 34px Segoe UI, Arial';
+    ctx.fillText(String(S.score), 14, 54);
+    ctx.fillStyle = 'rgba(233,251,255,0.7)'; ctx.font = '12px Segoe UI, Arial';
+    ctx.fillText('BEST ' + S.best, 14, 72);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = ENEMY; ctx.font = 'bold 20px Segoe UI, Arial';
+    ctx.fillText('♥'.repeat(Math.max(0, S.lives)) || ' ', LW - 14, 26);
+    ctx.fillStyle = '#ffd23f'; ctx.font = '800 22px Segoe UI, Arial';
+    ctx.fillText('x' + S.mult, LW - 14, 54);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = hexA('#ffd23f', 0.2 + S.pulse * 0.8);
+    ctx.beginPath(); ctx.arc(LW / 2, 40, 8 + S.pulse * 4, 0, TAU); ctx.fill();
+
+    if (S.phase === 'playing' && S.t < 14 && S.score === 0) {
+      ctx.fillStyle = `rgba(233,251,255,${0.7 * (1 - S.t / 14)})`;
+      ctx.font = '600 13px Segoe UI, Arial';
+      ctx.fillText('HOLD A CANNON  ·  RELEASE ON THE BEAT', LW / 2, 300);
+    }
+  }
+  ctx.restore();
+}
+
+function publish(canvas) {
+  const r = canvas.getBoundingClientRect();
+  const px = x => r.left + x * r.width / LW;
+  const py = y => r.top + y * r.height / LH;
+  window.__game = {
+    phase: S.phase, score: S.score, best: S.best, lives: S.lives, mult: S.mult,
+    t: Math.round(S.t * 100) / 100,
+    lastBeat: S.lastBeat, nextBeat: S.nextBeat, beatWindow: WIN,
+    lanes: [0, 1, 2].map(i => ({
+      lane: i, x: px(laneX(i)), y: py(PODY),
+      holding: S.hold === i,
+      charge: S.hold === i ? clamp(S.holdT / CHARGE, 0, 1) : 0,
+    })),
+    drones: S.drones.map(d => ({ lane: d.lane, x: px(laneX(d.lane)), y: py(d.y), netZone: d.y >= NET_TOP })),
+    netTop: py(NET_TOP), coreY: py(CORE_Y),
+  };
+}
+
+// ---------- UI ----------
+function App() {
+  const [ui, setUi] = useState({ phase: 'menu', score: 0, best: S.best, newBest: false });
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    notify = setUi;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = LW * dpr; canvas.height = LH * dpr;
+
+    let last = performance.now();
+    let raf;
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      if (S.phase === 'playing') step(dt);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      draw(ctx);
+      publish(canvas);
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+
+    const release = () => endHold();
+    const keyDown = e => {
+      if (S.phase !== 'playing') return;
+      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+        e.preventDefault();
+        if (S.hold === null) S.kbLane = clamp(S.kbLane + (e.code === 'ArrowLeft' ? -1 : 1), 0, LANES - 1);
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat) beginHold(S.kbLane);
+      }
+    };
+    const keyUp = e => { if (e.code === 'Space' && S.phase === 'playing') { e.preventDefault(); endHold(); } };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    window.addEventListener('keydown', keyDown);
+    window.addEventListener('keyup', keyUp);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      window.removeEventListener('keydown', keyDown);
+      window.removeEventListener('keyup', keyUp);
+    };
+  }, []);
+
+  const onDown = e => {
+    if (S.phase !== 'playing') return;
+    e.preventDefault();
+    const r = canvasRef.current.getBoundingClientRect();
+    const lane = clamp(Math.floor((e.clientX - r.left) * LW / r.width / LANE_W), 0, LANES - 1);
+    beginHold(lane);
+  };
+
+  return (
+    <div className="stage" onPointerDown={onDown}>
+      <canvas ref={canvasRef} />
+      {ui.phase === 'menu' && (
+        <div className="center">
+          <h1 className="title">DOWNBEAT NET</h1>
+          <p className="line">Hold a cannon to charge it, then release exactly on the beat to net every drone in its lane before they reach the core.</p>
+          <button className="start-btn" data-testid="start-btn" onClick={startGame}>START</button>
+        </div>
+      )}
+      {ui.phase === 'over' && (
+        <div className="center">
+          <h1 className="title">CORE BREACHED</h1>
+          <div className="stats">
+            Score <b>{ui.score}</b><br />
+            Best <b>{ui.best}</b>{ui.newBest && <span className="new">NEW BEST</span>}
+          </div>
+          <button className="start-btn" data-testid="start-btn" onClick={startGame}>RESTART</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
