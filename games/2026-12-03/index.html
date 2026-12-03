@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Beacon Stack</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #020309; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(100vw, calc(100vh * 0.5625)); aspect-ratio: 9 / 16;
+    overflow: hidden; background: #07031a; touch-action: none;
+    box-shadow: 0 0 40px rgba(63,246,255,0.12);
+  }
+  .stage canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none;
+  }
+  .hud {
+    position: absolute; left: 0; right: 0; top: 0; height: 56px;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 14px; color: #e9fbff; pointer-events: none;
+  }
+  .hud b { font-size: 22px; display: block; font-variant-numeric: tabular-nums; }
+  .lbl { font-size: 10px; letter-spacing: 2px; color: #7fb7c9; display: block; }
+  .lives { font-size: 20px; color: #ff4fd8; text-shadow: 0 0 8px #ff4fd8; letter-spacing: 3px; }
+  .col {
+    position: absolute; touch-action: none; cursor: pointer;
+    background: transparent; border-radius: 6px;
+  }
+  .col:hover { background: rgba(63,246,255,0.06); }
+  .ctl {
+    position: absolute; top: 89.375%; height: 52px; border-radius: 14px;
+    font: 800 16px/1 'Segoe UI', Arial, sans-serif; letter-spacing: 2px;
+    touch-action: none; cursor: pointer; color: #e9fbff;
+  }
+  .undo { left: 4px; width: 150px; border: 1px solid #3ff6ff; background: rgba(63,246,255,0.08); box-shadow: 0 0 14px rgba(63,246,255,0.2); }
+  .sail { right: 4px; width: 150px; border: none; background: linear-gradient(90deg, #ff4fd8, #ffd23f); color: #12051f; box-shadow: 0 0 18px rgba(255,79,216,0.45); }
+  .center {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    padding: 24px; pointer-events: none; color: #e9fbff;
+    background: radial-gradient(ellipse at center, rgba(7,3,26,0.35), rgba(7,3,26,0.9) 75%);
+  }
+  .title {
+    font-size: 40px; font-weight: 900; letter-spacing: 3px; line-height: 1.1;
+    background: linear-gradient(90deg, #3ff6ff, #ff4fd8, #ffd23f);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 12px rgba(63,246,255,0.55));
+  }
+  .tag { font-size: 17px; line-height: 1.4; max-width: 300px; margin: 18px 0 0; color: #cdeeff; }
+  .final { font-size: 18px; margin: 10px 0 0; color: #cdeeff; }
+  .final b { color: #ffd23f; font-size: 30px; display: block; }
+  .keys { font-size: 12px; color: #7fb7c9; max-width: 300px; margin-top: 22px; line-height: 1.5; }
+  .start {
+    pointer-events: auto; margin-top: 26px; padding: 16px 40px; min-height: 48px;
+    font-size: 20px; font-weight: 900; letter-spacing: 2px; border-radius: 999px; border: none;
+    background: linear-gradient(90deg, #3ff6ff, #8a7bff); color: #07031a; cursor: pointer;
+    box-shadow: 0 0 24px rgba(63,246,255,0.5); touch-action: none;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const ID = '2026-12-03';
+const BEST_KEY = `arcade.${ID}.best`;
+const W = 360, H = 640;
+const COLS = 8, ROWS = 12, CW = 44, RH = 36;
+const BX = 4, BY = 116, BOT = BY + ROWS * RH;
+const LOSE_H = 11;
+const LIVES0 = 3;
+const PAL = ['#3ff6ff', '#ff4fd8', '#ffd23f', '#7dff6b', '#8a7bff', '#ff7a45'];
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rowTop = row => BOT - (row + 1) * RH;
+const planDur = t => Math.max(5, 9 - t / 30);
+const queueSize = t => (t < 60 ? 3 : 4);
+const maxW = t => (t < 25 ? 2 : t < 70 ? 3 : 4);
+const mult = c => Math.min(5, 1 + c);
+const sailDur = t => Math.max(0.7, 1.1 - t / 400);
+
+// Stacking rules. A block lands only on a flat surface (every column it covers
+// is the same height); otherwise it topples. Planned blocks stack in order.
+function placeAll(heights, pending) {
+  const h = heights.slice();
+  const res = [];
+  for (const { c, w } of pending) {
+    const y = h[c];
+    let flat = true;
+    for (let i = c; i < c + w; i++) if (h[i] !== y) { flat = false; break; }
+    if (flat) for (let i = c; i < c + w; i++) h[i]++;
+    res.push({ c, w, ok: flat, y: flat ? y : Math.max(...h.slice(c, c + w)) });
+  }
+  return { h, res };
+}
+
+// Full bottom rows clear and everything above drops one row.
+function clearRows(heights) {
+  const h = heights.slice();
+  let rows = 0;
+  while (Math.min(...h) >= 1) {
+    for (let i = 0; i < COLS; i++) h[i]--;
+    rows++;
+  }
+  return { h, rows };
+}
+
+const freshGame = () => ({
+  phase: 'menu', heights: Array(COLS).fill(0), queue: [], pending: [],
+  cursor: 3, score: 0, best: 0, lives: LIVES0, combo: 0, round: 0, t: 0, clock: 0,
+  planLeft: 9, planTotal: 9, sail: null, parts: [], pops: [], falls: [], shake: 0,
+});
+const G = freshGame();
+G.best = Number(localStorage.getItem(BEST_KEY)) || 0;
+
+const refill = (queue, t) => {
+  const q = queue.slice();
+  while (q.length < queueSize(t)) q.push(1 + Math.floor(Math.random() * maxW(t)));
+  return q;
+};
+
+// Audio: created on first input.
+let AC = null;
+function ensureAudio() {
+  try {
+    if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+    if (AC.state === 'suspended') AC.resume();
+  } catch (e) { /* no audio */ }
+}
+function tone(f, d, type, v, slide = 0) {
+  if (!AC || AC.state !== 'running') return;
+  const t = AC.currentTime;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.linearRampToValueAtTime(Math.max(30, f + slide), t + d);
+  g.gain.setValueAtTime(v, t);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + d);
+  o.connect(g); g.connect(AC.destination);
+  o.start(t); o.stop(t + d + 0.02);
+}
+const sfx = {
+  place: () => tone(640, 0.07, 'square', 0.035, 120),
+  land: () => tone(180, 0.14, 'sine', 0.12, -40),
+  topple: () => tone(150, 0.5, 'sawtooth', 0.07, -90),
+  sail: () => tone(260, 0.6, 'triangle', 0.05, 380),
+  empty: () => tone(110, 0.35, 'square', 0.06, -30),
+  clear: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.18, 'triangle', 0.08), i * 70)),
+  over: () => tone(220, 0.9, 'sawtooth', 0.07, -160),
+};
+
+function burst(x, y, color, n, speed) {
+  for (let i = 0; i < n && G.parts.length < 300; i++) {
+    const a = Math.random() * Math.PI * 2, s = speed * (0.3 + Math.random());
+    G.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - speed * 0.4, life: 0.6 + Math.random() * 0.5, max: 1.1, color, size: 2 + Math.random() * 3 });
+  }
+}
+const popText = (x, y, text, color) => G.pops.push({ x, y, text, color, t: 0 });
+
+function placeNext(c) {
+  if (G.phase !== 'playing' || G.sail || !G.queue.length) return;
+  ensureAudio();
+  const w = G.queue[0];
+  const x = clamp(c, 0, COLS - w);
+  G.pending.push({ c: x, w });
+  G.queue.shift();
+  G.cursor = x;
+  sfx.place();
+  burst(BX + (x + w / 2) * CW, BY + 10, '#3ff6ff', 6, 60);
+}
+
+function undo() {
+  if (G.phase !== 'playing' || G.sail || !G.pending.length) return;
+  const p = G.pending.pop();
+  G.queue.unshift(p.w);
+  G.cursor = p.c;
+  sfx.place();
+}
+
+function sail() {
+  if (G.phase !== 'playing' || G.sail) return;
+  ensureAudio();
+  const { h, res } = placeAll(G.heights, G.pending);
+  G.sail = { t: 0, dur: G.pending.length ? sailDur(G.t) : 0.55, h, res, shown: 0 };
+  sfx.sail();
+}
+
+function reveal(r) {
+  const x = BX + r.c * CW, y = rowTop(r.y);
+  if (r.ok) {
+    burst(x + r.w * CW / 2, y + RH / 2, PAL[r.y % PAL.length], 10, 150);
+    sfx.land();
+  } else {
+    G.falls.push({ x, y, w: r.w * CW, vy: 0, t: 0 });
+    G.shake = Math.max(G.shake, 5);
+    sfx.topple();
+  }
+}
+
+function startGame() {
+  ensureAudio();
+  Object.assign(G, freshGame(), { best: G.best, phase: 'playing' });
+  G.queue = refill([], 0);
+  G.planLeft = G.planTotal = planDur(0);
+}
+
+function endGame() {
+  G.phase = 'over';
+  G.sail = null;
+  G.pending = [];
+  G.best = Math.max(Number(localStorage.getItem(BEST_KEY)) || 0, G.score);
+  try { localStorage.setItem(BEST_KEY, String(G.best)); } catch (e) { /* storage off */ }
+  sfx.over();
+  G.shake = 12;
+}
+
+function commit() {
+  const S = G.sail;
+  G.sail = null;
+  const landed = S.res.filter(r => r.ok);
+  const topples = S.res.length - landed.length;
+  const cl = clearRows(S.h);
+  G.heights = cl.h;
+  G.pending = [];
+  let pts = 0;
+  const m = mult(G.combo);
+  for (const r of landed) pts += 10 * r.w * m;
+  if (S.res.length === 0) {
+    G.lives--; G.combo = 0; sfx.empty();
+    popText(BX + COLS * CW / 2, BOT - 120, 'NOTHING LIT -1 LIFE', '#ff4d6d');
+  }
+  if (topples > 0) {
+    G.lives--; G.combo = 0;
+    popText(BX + COLS * CW / 2, BOT - 120, 'TOPPLED -1 LIFE', '#ff4d6d');
+  }
+  if (cl.rows > 0) {
+    G.combo++;
+    const bonus = cl.rows * cl.rows * 100 * mult(G.combo);
+    pts += bonus;
+    G.shake = Math.max(G.shake, 7 + cl.rows * 2);
+    for (let i = 0; i < 4; i++) burst(BX + Math.random() * COLS * CW, rowTop(0) - Math.random() * 60, '#ffd23f', 14, 220);
+    popText(BX + COLS * CW / 2, BY + 60, `LINE x${cl.rows} +${bonus}`, '#ffd23f');
+    sfx.clear();
+  }
+  if (pts > 0) popText(BX + COLS * CW / 2, BOT - 60, `+${Math.round(pts)}`, '#3ff6ff');
+  G.score += Math.round(pts);
+  G.round++;
+  if (G.lives <= 0 || Math.max(...G.heights) >= LOSE_H) return endGame();
+  G.queue = refill(G.queue, G.t);
+  G.planLeft = G.planTotal = planDur(G.t);
+}
+
+function step(dt) {
+  G.clock += dt;
+  G.shake = Math.max(0, G.shake - dt * 30);
+  for (const p of G.parts) { p.vy += 420 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt; }
+  G.parts = G.parts.filter(p => p.life > 0);
+  for (const p of G.pops) p.t += dt;
+  G.pops = G.pops.filter(p => p.t < 1.2);
+  for (const f of G.falls) { f.t += dt; f.vy += 1400 * dt; f.y += f.vy * dt; }
+  G.falls = G.falls.filter(f => f.t < 0.8);
+
+  if (G.phase !== 'playing') return;
+  G.t += dt;
+  if (G.sail) {
+    const S = G.sail;
+    S.t += dt;
+    const beamX = BX + clamp(S.t / S.dur, 0, 1) * COLS * CW;
+    while (S.shown < S.res.length && BX + S.res[S.shown].c * CW <= beamX) reveal(S.res[S.shown++]);
+    if (S.t >= S.dur) {
+      while (S.shown < S.res.length) reveal(S.res[S.shown++]);
+      commit();
+    }
+  } else {
+    G.planLeft -= dt;
+    if (G.planLeft <= 0) sail();
+  }
+}
+
+function drawCell(ctx, x, y, color, alpha) {
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.fillRect(x + 2, y + 2, CW - 4, RH - 4);
+  ctx.fillStyle = 'rgba(255,255,255,0.3)';
+  ctx.fillRect(x + 2, y + 2, CW - 4, 4);
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.fillRect(x + 2, y + RH - 6, CW - 4, 4);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(x + 2.5, y + 2.5, CW - 5, RH - 5);
+  ctx.globalAlpha = 1;
+}
+
+function drawOutline(ctx, x, y, w, color, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.globalAlpha = alpha * 0.18;
+  ctx.fillRect(x + 2, y + 2, w - 4, RH - 4);
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.strokeRect(x + 3, y + 3, w - 6, RH - 6);
+  ctx.restore();
+}
+
+function draw(ctx, dpr) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.save();
+  if (G.shake > 0) ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0d0524');
+  bg.addColorStop(1, '#03040c');
+  ctx.fillStyle = bg;
+  ctx.fillRect(-12, -12, W + 24, H + 24);
+
+  // grid
+  ctx.strokeStyle = 'rgba(120,200,255,0.07)';
+  ctx.lineWidth = 1;
+  for (let c = 0; c <= COLS; c++) { ctx.beginPath(); ctx.moveTo(BX + c * CW, BY); ctx.lineTo(BX + c * CW, BOT); ctx.stroke(); }
+  for (let r = 0; r <= ROWS; r++) { ctx.beginPath(); ctx.moveTo(BX, rowTop(r - 1)); ctx.lineTo(BX + COLS * CW, rowTop(r - 1)); ctx.stroke(); }
+
+  // ambient lighthouse sweep when nothing is sailing (menu / over / between plans)
+  const playing = G.phase === 'playing';
+  if (!playing || !G.sail) {
+    const ax = BX + (Math.sin(G.clock * 0.7) * 0.5 + 0.5) * COLS * CW;
+    const ag = ctx.createLinearGradient(ax - 36, 0, ax + 36, 0);
+    ag.addColorStop(0, 'rgba(255,236,160,0)');
+    ag.addColorStop(0.5, `rgba(255,236,160,${playing ? 0.05 : 0.12})`);
+    ag.addColorStop(1, 'rgba(255,236,160,0)');
+    ctx.fillStyle = ag;
+    ctx.fillRect(ax - 36, BY, 72, BOT - BY);
+  }
+
+  // blocks on the tower
+  for (let c = 0; c < COLS; c++)
+    for (let r = 0; r < G.heights[c]; r++)
+      drawCell(ctx, BX + c * CW, rowTop(r), PAL[r % PAL.length], 1);
+
+  // planned (pending) blocks and the drop preview
+  if (playing) {
+    const sim = placeAll(G.heights, G.pending).res;
+    for (const r of sim) {
+      drawOutline(ctx, BX + r.c * CW, rowTop(r.y), r.w * CW, r.ok ? '#3ff6ff' : '#ff4d6d', G.sail ? 0.35 : 0.9);
+    }
+    if (!G.sail && G.queue.length) {
+      const w = G.queue[0];
+      const x = clamp(G.cursor, 0, COLS - w);
+      const test = placeAll(G.heights, G.pending.concat([{ c: x, w }])).res;
+      const last = test[test.length - 1];
+      const cx = BX + (x + w / 2) * CW;
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath(); ctx.moveTo(cx, BY - 6); ctx.lineTo(cx, BOT); ctx.stroke();
+      ctx.setLineDash([]);
+      drawOutline(ctx, BX + x * CW, rowTop(last.y), w * CW, last.ok ? '#ffffff' : '#ff4d6d', 0.75);
+    }
+  }
+
+  // toppled blocks falling away
+  for (const f of G.falls) {
+    ctx.globalAlpha = clamp(1 - f.t / 0.8, 0, 1);
+    ctx.fillStyle = '#ff4d6d';
+    ctx.fillRect(f.x + 2, f.y + 2, f.w - 4, RH - 4);
+    ctx.globalAlpha = 1;
+  }
+
+  // sweeping beam while sailing
+  if (G.sail) {
+    const S = G.sail;
+    const bx = BX + clamp(S.t / S.dur, 0, 1) * COLS * CW;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const bg2 = ctx.createLinearGradient(bx - 42, 0, bx + 42, 0);
+    bg2.addColorStop(0, 'rgba(255,230,150,0)');
+    bg2.addColorStop(0.5, 'rgba(255,230,150,0.32)');
+    bg2.addColorStop(1, 'rgba(255,230,150,0)');
+    ctx.fillStyle = bg2;
+    ctx.fillRect(bx - 42, BY - 20, 84, BOT - BY + 20);
+    const rg = ctx.createRadialGradient(bx, BY - 16, 0, bx, BY - 16, 40);
+    rg.addColorStop(0, 'rgba(255,250,220,0.9)');
+    rg.addColorStop(1, 'rgba(255,250,220,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(bx - 40, BY - 56, 80, 80);
+    ctx.restore();
+  }
+
+  // particles
+  for (const p of G.parts) {
+    ctx.globalAlpha = clamp(p.life / p.max, 0, 1);
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  }
+  ctx.globalAlpha = 1;
+
+  // score pops
+  ctx.textAlign = 'center';
+  for (const p of G.pops) {
+    ctx.globalAlpha = clamp(1 - p.t / 1.2, 0, 1);
+    ctx.font = '800 17px Segoe UI, Arial, sans-serif';
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y - p.t * 40);
+  }
+  ctx.globalAlpha = 1;
+
+  // cargo queue strip and plan timer
+  if (playing) {
+    ctx.textAlign = 'left';
+    ctx.font = '700 11px Segoe UI, Arial, sans-serif';
+    ctx.fillStyle = '#7fb7c9';
+    ctx.fillText(G.sail ? 'SAILING' : 'CARGO', BX + 4, 80);
+    let x = 84;
+    G.queue.forEach((w, i) => {
+      const cw = w * 28 - 4;
+      ctx.globalAlpha = i === 0 ? 1 : 0.45;
+      ctx.fillStyle = i === 0 ? '#3ff6ff' : '#3a7f8a';
+      ctx.fillRect(x, 70, cw, 18);
+      if (i === 0) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.strokeRect(x + 0.5, 70.5, cw - 1, 17); }
+      ctx.globalAlpha = 1;
+      x += cw + 6;
+    });
+    if (G.combo > 0) {
+      ctx.textAlign = 'right';
+      ctx.font = '800 14px Segoe UI, Arial, sans-serif';
+      ctx.fillStyle = '#ffd23f';
+      ctx.fillText(`CHAIN x${G.combo}  (${mult(G.combo)}x)`, BX + COLS * CW - 2, 84);
+    }
+    const frac = G.sail ? 0 : clamp(G.planLeft / G.planTotal, 0, 1);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(BX, 104, COLS * CW, 6);
+    if (!G.sail) {
+      ctx.fillStyle = G.planLeft < 2 ? '#ff4d6d' : '#7dff6b';
+      ctx.fillRect(BX, 104, COLS * CW * frac, 6);
+    }
+  }
+  ctx.restore();
+}
+
+function publish() {
+  window.__game = {
+    phase: G.phase, score: G.score, best: G.best, lives: G.lives, combo: G.combo,
+    round: G.round, planLeft: +G.planLeft.toFixed(2), sailing: !!G.sail, cursor: G.cursor,
+    queue: G.queue.slice(), pending: G.pending.map(p => ({ c: p.c, w: p.w })),
+    heights: G.heights.slice(),
+  };
+}
+publish();
+
+function onKey(e) {
+  if (G.phase !== 'playing') return;
+  if (e.code === 'ArrowLeft') {
+    e.preventDefault();
+    const w = G.queue[0] || 1;
+    G.cursor = clamp(G.cursor - 1, 0, COLS - w);
+  } else if (e.code === 'ArrowRight') {
+    e.preventDefault();
+    const w = G.queue[0] || 1;
+    G.cursor = clamp(G.cursor + 1, 0, COLS - w);
+  } else if (e.code === 'Space') {
+    e.preventDefault();
+    placeNext(G.cursor);
+  } else if (e.code === 'Enter') {
+    e.preventDefault();
+    sail();
+  } else if (e.code === 'KeyZ' || e.code === 'Backspace') {
+    e.preventDefault();
+    undo();
+  }
+}
+
+function App() {
+  const canvasRef = useRef(null);
+  const [ui, setUi] = useState({ phase: 'menu', score: 0, best: G.best, lives: LIVES0 });
+
+  useEffect(() => {
+    const cv = canvasRef.current;
+    const ctx = cv.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = W * dpr;
+    cv.height = H * dpr;
+    let raf;
+    let last = performance.now();
+    let uiKey = '';
+    let uiAt = 0;
+    const loop = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      step(dt);
+      draw(ctx, dpr);
+      publish();
+      if (now - uiAt > 100) {
+        uiAt = now;
+        const key = `${G.phase}|${G.score}|${G.best}|${G.lives}`;
+        if (key !== uiKey) {
+          uiKey = key;
+          setUi({ phase: G.phase, score: G.score, best: G.best, lives: G.lives });
+        }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const playing = ui.phase === 'playing';
+  return (
+    <div className="stage">
+      <canvas ref={canvasRef} />
+      {playing && (
+        <div className="hud">
+          <div>
+            <span className="lbl">SCORE</span>
+            <b data-testid="score">{ui.score}</b>
+          </div>
+          <div className="lives" data-testid="lives" data-lives={ui.lives}>
+            {'♥'.repeat(Math.max(0, ui.lives))}
+          </div>
+          <div style={{ textAlign: 'right' }}>
+            <span className="lbl">BEST</span>
+            <b>{Math.max(ui.best, ui.score)}</b>
+          </div>
+        </div>
+      )}
+      {playing && Array.from({ length: COLS }, (_, c) => (
+        <div
+          key={c}
+          className="col"
+          data-testid={`col-${c}`}
+          aria-label={`column ${c + 1}`}
+          onPointerDown={e => { e.preventDefault(); placeNext(c); }}
+          style={{
+            left: `${(BX + c * CW) / W * 100}%`,
+            top: `${BY / H * 100}%`,
+            width: `${CW / W * 100}%`,
+            height: `${ROWS * RH / H * 100}%`,
+          }}
+        />
+      ))}
+      {playing && (
+        <button className="ctl undo" data-testid="undo-btn" onClick={undo}>UNDO</button>
+      )}
+      {playing && (
+        <button className="ctl sail" data-testid="sail-btn" onClick={sail}>SAIL</button>
+      )}
+      {!playing && (
+        <div className="center">
+          <div className="title">BEACON STACK</div>
+          {ui.phase === 'menu' ? (
+            <p className="tag">Drop blocks onto flat ground. Sail the beam to light and lock them in.</p>
+          ) : (
+            <>
+              <p className="final">Score<b>{ui.score}</b></p>
+              <p className="final">Best<b>{ui.best}</b></p>
+            </>
+          )}
+          <button className="start" data-testid="start-btn" onClick={startGame}>
+            {ui.phase === 'menu' ? 'START' : 'PLAY AGAIN'}
+          </button>
+          <p className="keys">
+            Tap a column or use ←→ and Space. Enter or SAIL resolves the plan. Z or UNDO takes back a drop.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
