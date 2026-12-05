@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Volt Trace</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #020309; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    width: min(100vw, calc(100vh * 360 / 560)); aspect-ratio: 360 / 560;
+    overflow: hidden; background: #07031a; touch-action: none;
+    box-shadow: 0 0 40px rgba(63,246,255,0.12);
+  }
+  .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .hud {
+    position: absolute; left: 0; right: 0; top: 0; height: 13%;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 14px; color: #e9fbff; pointer-events: none;
+  }
+  .hud b { font-size: 22px; display: block; font-variant-numeric: tabular-nums; }
+  .lbl { font-size: 10px; letter-spacing: 2px; color: #7fb7c9; display: block; }
+  .hearts { font-size: 20px; color: #ff4fd8; text-shadow: 0 0 8px #ff4fd8; letter-spacing: 3px; }
+  .power {
+    position: absolute; left: 10%; right: 10%; bottom: 3.5%; height: 14px;
+    border: 1px solid rgba(255,210,63,0.5); border-radius: 7px; overflow: hidden;
+    background: rgba(255,210,63,0.08); pointer-events: none;
+  }
+  .power i { display: block; height: 100%; background: linear-gradient(90deg, #ffd23f, #ff9f1c); box-shadow: 0 0 10px #ffd23f; transition: width 0.12s linear; }
+  .power-lbl { position: absolute; left: 10%; bottom: 0.6%; font-size: 10px; letter-spacing: 2px; color: #ffd23f; pointer-events: none; }
+  .overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    padding: 24px; color: #e9fbff; pointer-events: none;
+    background: radial-gradient(ellipse at center, rgba(7,3,26,0.25), rgba(7,3,26,0.9) 75%);
+  }
+  .title {
+    font-size: 42px; font-weight: 900; letter-spacing: 3px; line-height: 1.05;
+    background: linear-gradient(90deg, #3ff6ff, #ff4fd8, #ffd23f);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 12px rgba(63,246,255,0.55));
+  }
+  .tag { margin: 18px 0 26px; font-size: 16px; line-height: 1.45; color: #bfeef5; max-width: 300px; }
+  .sub { font-size: 13px; color: #7fb7c9; margin: 14px 0 0; }
+  .big { font-size: 40px; font-weight: 900; color: #ffd23f; text-shadow: 0 0 14px rgba(255,210,63,0.6); font-variant-numeric: tabular-nums; }
+  .row { font-size: 15px; color: #7fb7c9; margin: 4px 0; }
+  .btn {
+    pointer-events: auto; min-width: 180px; min-height: 52px; padding: 12px 28px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #05030d;
+    background: linear-gradient(90deg, #3ff6ff, #ff4fd8); border: none; border-radius: 26px; cursor: pointer;
+    box-shadow: 0 0 18px rgba(63,246,255,0.5); margin-top: 22px;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Logical playfield, scaled to the stage. Lattice of city intersections.
+const W = 360, H = 560;
+const COLS = 7, ROWS = 9;
+const CELL = 44;
+const X0 = (W - (COLS - 1) * CELL) / 2;
+const Y0 = 110;
+const TRACE_T = 3.2;            // seconds a walked-over cell stays live
+const MAX_POWER = 12;
+const BEST_KEY = 'arcade.2026-12-05.best';
+const CAR_COL = '#ff4fd8', PEN_COL = '#3ff6ff', VOLT_COL = '#ffd23f';
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const keyOf = (c, r) => c + ',' + r;
+const cellXY = (c, r) => ({ x: X0 + c * CELL, y: Y0 + r * CELL });
+const readBest = () => Number(localStorage.getItem(BEST_KEY)) || 0;
+
+function glowSprite(col) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+  grd.addColorStop(0, col);
+  grd.addColorStop(0.3, col + '88');
+  grd.addColorStop(1, col + '00');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 96, 96);
+  return c;
+}
+const SPR = { pen: glowSprite(PEN_COL), car: glowSprite(CAR_COL), volt: glowSprite(VOLT_COL), trace: glowSprite(PEN_COL) };
+
+// ---- audio (created on first input) ----
+let audio = null;
+function ensureAudio() {
+  if (!audio) {
+    try { const AC = window.AudioContext || window.webkitAudioContext; audio = new AC(); } catch (e) { audio = null; }
+  }
+  if (audio && audio.state === 'suspended') audio.resume();
+}
+function beep(freq, dur = 0.08, type = 'square', vol = 0.05, slide = 0) {
+  if (!audio || audio.state !== 'running') return;
+  const t = audio.currentTime;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audio.destination);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+
+// ---- simulation state (plain object, never React state) ----
+function freshState() {
+  return {
+    phase: 'menu', t: 0, score: 0, lives: 3, power: 8,
+    pen: { c: 3, r: 4 }, pending: null, cool: 0,
+    cars: [], volts: [], trace: new Map(),
+    spawnIn: 0.9, voltIn: 0.4,
+    combo: 0, comboT: -99, inv: 0, shake: 0, flash: 0,
+    parts: [], pops: [], bgT: 0,
+  };
+}
+const S = freshState();
+
+function burst(x, y, col, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = rand(0.3, 1) * speed;
+    S.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, col });
+  }
+}
+function pop(x, y, text, col) { S.pops.push({ x, y, text, col, life: 1 }); }
+
+function spawnCar() {
+  const axis = Math.random() < 0.5 ? 'h' : 'v';
+  const L = axis === 'h' ? COLS : ROWS;
+  const N = axis === 'h' ? ROWS : COLS;
+  const dir = Math.random() < 0.5 ? 1 : -1;
+  S.cars.push({
+    axis, lane: Math.floor(Math.random() * N), dir,
+    p: dir > 0 ? -1 : L,
+    v: Math.min(2.8, 1.15 + S.t * 0.022) * rand(0.9, 1.1),
+    delay: 0.9,                        // edge warning before the car is live
+    dead: false,
+  });
+}
+function spawnVolt() {
+  for (let i = 0; i < 40; i++) {
+    const c = Math.floor(Math.random() * COLS), r = Math.floor(Math.random() * ROWS);
+    if (c === S.pen.c && r === S.pen.r) continue;
+    // Running dry: the next volt lands beside the walker so a drained walker is never stranded.
+    if (S.power <= 2 && Math.abs(c - S.pen.c) + Math.abs(r - S.pen.r) !== 1) continue;
+    if (S.volts.some(v => v.c === c && v.r === r)) continue;
+    S.volts.push({ c, r, born: S.t });
+    return;
+  }
+}
+// The cell a live car occupies, or null when it sits between cells.
+function cellOf(car) {
+  const L = car.axis === 'h' ? COLS : ROWS;
+  const ci = Math.round(car.p);
+  if (ci < 0 || ci >= L || Math.abs(car.p - ci) >= 0.45) return null;
+  return car.axis === 'h' ? { c: ci, r: car.lane } : { c: car.lane, r: ci };
+}
+
+function tryStep(dc, dr) {
+  const nc = S.pen.c + dc, nr = S.pen.r + dr;
+  if (nc < 0 || nc >= COLS || nr < 0 || nr >= ROWS) { S.shake = Math.max(S.shake, 2); return; }
+  const vi = S.volts.findIndex(v => v.c === nc && v.r === nr);
+  if (S.power < 1 && vi < 0) {
+    const p = cellXY(S.pen.c, S.pen.r);
+    pop(p.x, p.y - 14, 'NO POWER', '#ff8a8a');
+    beep(90, 0.12, 'square', 0.04);
+    return;
+  }
+  S.power = Math.max(0, S.power - 1);
+  S.trace.set(keyOf(S.pen.c, S.pen.r), S.t + TRACE_T);   // the cell you leave goes live
+  S.pen = { c: nc, r: nr };
+  S.trace.delete(keyOf(nc, nr));                          // standing on a cell is never live
+  S.cool = 0.1;
+  if (vi >= 0) {
+    S.volts.splice(vi, 1);
+    S.power = Math.min(MAX_POWER, S.power + 4);
+    S.score += 10;
+    const p = cellXY(nc, nr);
+    burst(p.x, p.y, VOLT_COL, 14, 4);
+    pop(p.x, p.y - 12, '+10 VOLT', VOLT_COL);
+    beep(660, 0.1, 'triangle', 0.07, 1.6);
+  } else {
+    beep(300, 0.04, 'square', 0.02);
+  }
+}
+function queueMove(dc, dr) {
+  if (S.phase !== 'playing') return;
+  S.pending = [dc, dr];
+}
+function hit(car) {
+  car.dead = true;
+  S.lives -= 1;
+  S.inv = 1.2;
+  S.combo = 0;
+  S.shake = 14;
+  S.flash = 1;
+  const p = cellXY(S.pen.c, S.pen.r);
+  burst(p.x, p.y, CAR_COL, 34, 6);
+  pop(p.x, p.y - 14, 'HIT', CAR_COL);
+  beep(140, 0.25, 'sawtooth', 0.08, 0.4);
+}
+function short(car, cell) {
+  car.dead = true;
+  S.combo = S.t - S.comboT < 2.5 ? S.combo + 1 : 1;
+  S.comboT = S.t;
+  const m = Math.min(5, S.combo);
+  const pts = 20 * m;
+  S.score += pts;
+  S.power = Math.min(MAX_POWER, S.power + 1);
+  const p = cellXY(cell.c, cell.r);
+  burst(p.x, p.y, VOLT_COL, 22, 5);
+  pop(p.x, p.y - 10, 'SHORT +' + pts + (m > 1 ? '  x' + m : ''), VOLT_COL);
+  S.shake = Math.max(S.shake, 4);
+  beep(880 * Math.pow(1.06, Math.min(m, 8)), 0.12, 'triangle', 0.06, 2);
+}
+
+function endRun() {
+  S.phase = 'over';
+  const best = Math.max(readBest(), S.score);
+  localStorage.setItem(BEST_KEY, String(best));
+}
+
+function update(dt) {
+  S.t += dt;
+  S.cool = Math.max(0, S.cool - dt);
+  S.inv = Math.max(0, S.inv - dt);
+  S.shake *= Math.exp(-dt * 10);
+  S.flash = Math.max(0, S.flash - dt * 2.5);
+
+  S.spawnIn -= dt;
+  if (S.spawnIn <= 0) {
+    spawnCar();
+    S.spawnIn = Math.max(0.7, 1.7 - S.t * 0.02) * rand(0.85, 1.15);
+  }
+  S.voltIn -= dt;
+  if (S.voltIn <= 0) {
+    S.voltIn = Math.max(1.5, 2.4 - S.t * 0.012);
+    if (S.volts.length < 3) spawnVolt();
+  }
+  S.volts = S.volts.filter(v => S.t - v.born < 8);
+
+  for (const car of S.cars) {
+    if (car.delay > 0) { car.delay -= dt; continue; }
+    car.p += car.dir * car.v * dt;
+  }
+
+  if (S.pending && S.cool <= 0) {
+    const [dc, dr] = S.pending;
+    S.pending = null;
+    tryStep(dc, dr);
+  }
+
+  for (const car of S.cars) {
+    if (car.delay > 0 || car.dead) continue;
+    const cell = cellOf(car);
+    if (!cell) continue;
+    if (cell.c === S.pen.c && cell.r === S.pen.r) {
+      if (S.inv <= 0) hit(car);
+      continue;
+    }
+    const exp = S.trace.get(keyOf(cell.c, cell.r));
+    if (exp !== undefined && exp > S.t) short(car, cell);
+  }
+
+  for (const [k, exp] of S.trace) if (exp <= S.t) S.trace.delete(k);
+  S.cars = S.cars.filter(car => !car.dead && car.p > -1.2 && car.p < (car.axis === 'h' ? COLS : ROWS) + 0.2);
+
+  for (const p of S.parts) { p.x += p.vx * dt * 60; p.y += p.vy * dt * 60; p.vx *= 0.95; p.vy *= 0.95; p.life -= dt * 1.6; }
+  S.parts = S.parts.filter(p => p.life > 0);
+  for (const p of S.pops) { p.y -= 28 * dt; p.life -= dt * 1.1; }
+  S.pops = S.pops.filter(p => p.life > 0);
+
+  if (S.lives <= 0) endRun();
+}
+
+function drawWarning(ctx, car) {
+  const s = car.dir, pulse = 0.5 + 0.5 * Math.sin(S.t * 14);
+  let x, y, tx, ty;
+  if (car.axis === 'h') {
+    x = car.dir > 0 ? X0 - CELL * 0.8 : X0 + (COLS - 1) * CELL + CELL * 0.8;
+    y = Y0 + car.lane * CELL;
+    tx = x + s * 10; ty = y;
+    ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(x - s * 6, y - 8); ctx.lineTo(x - s * 6, y + 8); ctx.closePath();
+  } else {
+    y = car.dir > 0 ? Y0 - CELL * 0.8 : Y0 + (ROWS - 1) * CELL + CELL * 0.8;
+    x = X0 + car.lane * CELL;
+    tx = x; ty = y + s * 10;
+    ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(x - 8, y - s * 6); ctx.lineTo(x + 8, y - s * 6); ctx.closePath();
+  }
+  ctx.globalAlpha = 0.45 + 0.55 * pulse;
+  ctx.fillStyle = CAR_COL;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function draw(ctx) {
+  ctx.save();
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#120634');
+  bg.addColorStop(1, '#03020a');
+  ctx.fillStyle = bg;
+  ctx.fillRect(-20, -20, W + 40, H + 40);
+  if (S.shake > 0.1) ctx.translate(rand(-S.shake, S.shake), rand(-S.shake, S.shake));
+
+  // streets
+  const gx0 = X0, gx1 = X0 + (COLS - 1) * CELL, gy0 = Y0, gy1 = Y0 + (ROWS - 1) * CELL;
+  ctx.strokeStyle = 'rgba(63,246,255,0.14)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let c = 0; c < COLS; c++) { ctx.moveTo(X0 + c * CELL, gy0); ctx.lineTo(X0 + c * CELL, gy1); }
+  for (let r = 0; r < ROWS; r++) { ctx.moveTo(gx0, Y0 + r * CELL); ctx.lineTo(gx1, Y0 + r * CELL); }
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(63,246,255,0.35)';
+  for (let c = 0; c < COLS; c++) for (let r = 0; r < ROWS; r++) {
+    const p = cellXY(c, r);
+    ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+  }
+
+  ctx.globalCompositeOperation = 'lighter';
+  // live trail (walked-over cells)
+  for (const [k, exp] of S.trace) {
+    const [c, r] = k.split(',').map(Number);
+    const rem = Math.max(0, (exp - S.t) / TRACE_T);
+    const p = cellXY(c, r);
+    ctx.globalAlpha = 0.45 + 0.55 * rem;
+    ctx.drawImage(SPR.trace, p.x - 30, p.y - 30, 60, 60);
+    ctx.fillStyle = PEN_COL;
+    ctx.fillRect(p.x - 6, p.y - 6, 12, 12);
+  }
+  // volts (blink near expiry)
+  for (const v of S.volts) {
+    const age = S.t - v.born;
+    if (age > 6 && Math.floor(S.t * 10) % 2 === 0) continue;
+    const p = cellXY(v.c, v.r);
+    const pulse = 0.8 + 0.2 * Math.sin(S.t * 8 + v.c * 2);
+    ctx.globalAlpha = pulse;
+    ctx.drawImage(SPR.volt, p.x - 26, p.y - 26, 52, 52);
+  }
+  // cars
+  for (const car of S.cars) {
+    if (car.delay > 0) { drawWarning(ctx, car); continue; }
+    const p = car.axis === 'h' ? { x: X0 + car.p * CELL, y: Y0 + car.lane * CELL } : { x: X0 + car.lane * CELL, y: Y0 + car.p * CELL };
+    const w = car.axis === 'h' ? 30 : 12, h = car.axis === 'h' ? 12 : 30;
+    ctx.globalAlpha = 1;
+    ctx.drawImage(SPR.car, p.x - 26, p.y - 26, 52, 52);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#ffe0f6';
+    ctx.fillRect(p.x - w / 2, p.y - h / 2, w, h);
+    ctx.fillStyle = CAR_COL;
+    ctx.fillRect(p.x - w / 2 + 2, p.y - h / 2 + 2, w - 4, h - 4);
+    ctx.globalCompositeOperation = 'lighter';
+  }
+  // pen
+  if (!(S.inv > 0 && Math.floor(S.t * 12) % 2 === 0)) {
+    const p = cellXY(S.pen.c, S.pen.r);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(SPR.pen, p.x - 30, p.y - 30, 60, 60);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#e9feff';
+    ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+  }
+  // particles
+  ctx.globalAlpha = 1;
+  for (const pt of S.parts) {
+    ctx.globalAlpha = Math.max(0, pt.life);
+    ctx.fillStyle = pt.col;
+    ctx.fillRect(pt.x - 2, pt.y - 2, 4, 4);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.font = 'bold 14px Segoe UI, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  for (const pp of S.pops) {
+    ctx.globalAlpha = Math.max(0, pp.life);
+    ctx.fillStyle = pp.col;
+    ctx.fillText(pp.text, pp.x, pp.y);
+  }
+  ctx.globalAlpha = 1;
+  if (S.flash > 0) {
+    ctx.fillStyle = 'rgba(255,79,216,' + (S.flash * 0.18).toFixed(3) + ')';
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+  }
+  ctx.restore();
+}
+
+function pageGrid(canvas) {
+  const r = canvas.getBoundingClientRect();
+  const s = r.width / W;
+  return { x0: r.left + X0 * s, y0: r.top + Y0 * s, cell: CELL * s };
+}
+
+function publish(canvas) {
+  window.__game = {
+    phase: S.phase,
+    score: S.score,
+    lives: S.lives,
+    power: Math.round(S.power * 10) / 10,
+    combo: S.combo,
+    t: Math.round(S.t * 100) / 100,
+    pen: { c: S.pen.c, r: S.pen.r },
+    volts: S.volts.map(v => ({ c: v.c, r: v.r })),
+    cars: S.cars.map(c => ({ axis: c.axis, lane: c.lane, dir: c.dir, p: Math.round(c.p * 100) / 100, live: c.delay <= 0, cell: cellOf(c) })),
+    trace: [...S.trace.keys()],
+    grid: pageGrid(canvas),
+  };
+}
+
+function App() {
+  const stageRef = useRef(null);
+  const canvasRef = useRef(null);
+  const drag = useRef(null);
+  const lastKey = useRef('');
+  const [hud, setHud] = useState({ phase: 'menu', score: 0, lives: 3, power: 5, combo: 0, best: readBest() });
+
+  const startGame = () => {
+    ensureAudio();
+    Object.assign(S, freshState());
+    S.phase = 'playing';
+    S.spawnIn = 0.9;
+    S.voltIn = 0.4;
+    beep(520, 0.1, 'triangle', 0.06, 1.5);
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    let view = { s: 1, dpr: 1 };
+    const resize = () => {
+      const r = stageRef.current.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      view = { s: r.width / W, dpr };
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    const onKey = e => {
+      const k = e.code;
+      const map = {
+        ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0],
+        ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1],
+      };
+      if (map[k]) e.preventDefault();
+      if (S.phase !== 'playing') {
+        if ((k === 'Space' || k === 'Enter') && !e.repeat) startGame();
+        return;
+      }
+      if (map[k]) { ensureAudio(); queueMove(...map[k]); }
+    };
+    window.addEventListener('keydown', onKey);
+
+    let raf, last = performance.now();
+    const loop = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      S.bgT += dt;
+      if (S.phase === 'playing') update(dt);
+      ctx.setTransform(view.dpr * view.s, 0, 0, view.dpr * view.s, 0, 0);
+      draw(ctx);
+      publish(canvas);
+      const key = S.phase + '|' + S.score + '|' + S.lives + '|' + Math.floor(S.power) + '|' + S.combo;
+      if (key !== lastKey.current) {
+        lastKey.current = key;
+        setHud(h => ({
+          phase: S.phase, score: S.score, lives: S.lives, power: S.power, combo: S.combo,
+          best: S.phase === 'over' ? readBest() : h.best,
+        }));
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const onDown = e => {
+    ensureAudio();
+    if (S.phase !== 'playing') return;
+    drag.current = { x: e.clientX, y: e.clientY };
+  };
+  const onMove = e => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) return;
+    if (Math.abs(dx) > Math.abs(dy)) queueMove(dx > 0 ? 1 : -1, 0);
+    else queueMove(0, dy > 0 ? 1 : -1);
+    drag.current = { x: e.clientX, y: e.clientY };
+  };
+  const onUp = () => { drag.current = null; };
+
+  const phase = hud.phase;
+  const pct = Math.max(0, Math.min(100, (hud.power / MAX_POWER) * 100));
+
+  return (
+    <div className="stage" ref={stageRef}
+      onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
+      onPointerCancel={onUp} onPointerLeave={onUp}>
+      <canvas ref={canvasRef}></canvas>
+
+      <div className="hud">
+        <div>
+          <span className="lbl">SCORE</span>
+          <b data-testid="score">{hud.score}</b>
+        </div>
+        <div className="mid" style={{ textAlign: 'center' }}>
+          <span className="lbl">LIVES</span>
+          <div className="hearts" data-testid="lives" data-lives={hud.lives}>{'♥'.repeat(Math.max(0, hud.lives))}</div>
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          <span className="lbl">BEST</span>
+          <b data-testid="best">{hud.best}</b>
+        </div>
+      </div>
+
+      {phase === 'playing' && <span className="power-lbl">VOLT POWER</span>}
+      {phase === 'playing' && (
+        <div className="power" data-testid="power" data-power={hud.power.toFixed(1)}>
+          <i style={{ width: pct + '%' }}></i>
+        </div>
+      )}
+
+      {phase === 'menu' && (
+        <div className="overlay">
+          <div className="title">VOLT<br />TRACE</div>
+          <p className="tag">Cars that drive over your trail short out. Grab volts to refuel. Don't get hit.</p>
+          <button className="btn" data-testid="start-btn" onClick={startGame}>START</button>
+          <p className="sub">Swipe or arrow keys to walk the grid</p>
+        </div>
+      )}
+
+      {phase === 'over' && (
+        <div className="overlay">
+          <div className="title" style={{ fontSize: 34 }}>RUN OVER</div>
+          <div className="row" style={{ marginTop: 18 }}>SCORE</div>
+          <div className="big" data-testid="final-score">{hud.score}</div>
+          <div className="row">BEST {hud.best}</div>
+          <button className="btn" data-testid="start-btn" onClick={startGame}>PLAY AGAIN</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
