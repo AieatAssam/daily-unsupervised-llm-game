@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Flask Lob</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05040d; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #root { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .stage-box {
+    position: relative;
+    width: min(100vw, calc(100vh * 375 / 667));
+    aspect-ratio: 375 / 667;
+  }
+  canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none;
+  }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 24px; text-align: center; color: #e4ecff;
+    background: rgba(5, 4, 13, 0.74);
+  }
+  .title {
+    font-size: 40px; font-weight: 800; letter-spacing: 3px; color: #7dfcff;
+    text-shadow: 0 0 14px #2fe6ff, 0 0 32px #2fe6ff66;
+  }
+  .tag { font-size: 16px; line-height: 1.4; max-width: 300px; opacity: 0.92; }
+  .stat { font-size: 16px; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85; }
+  .stat b { display: block; font-size: 30px; color: #ffd166; opacity: 1; }
+  button {
+    min-width: 200px; min-height: 52px; border: 0; border-radius: 26px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #05040d;
+    background: linear-gradient(90deg, #2fe6ff, #ff5fd2);
+    box-shadow: 0 0 18px #2fe6ff88; cursor: pointer; touch-action: manipulation;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Test contract: read-only state for bots, kept live by the engine.
+window.__game = { phase: 'menu', score: 0, best: 0 };
+
+const BEST_KEY = 'arcade.2026-12-06.best';
+const W = 375, H = 667;
+const ANCHOR = { x: 187, y: 500 };           // launcher nozzle
+const MOUTH_Y = 250, MOUTH_HALF = 42;         // flask rim
+const BASE_Y = 345, BASE_HALF = 30;           // flask base
+const CENTER = 187;
+const G = 1000, KX = 4.5, KY = 6.2;           // gravity and pull-to-velocity gains
+const MIN_PULL = 30, MAX_PULL = 150;
+const CATCH_HALF = MOUTH_HALF - 4;
+const REAGENTS = [[0, 229, 255], [255, 60, 190], [255, 220, 40]];   // cyan, magenta, yellow
+const REAGENT_NAMES = ['CYAN', 'MAGENTA', 'YELLOW'];
+
+// Difficulty curves by batch number (1-based).
+const batchSize = b => Math.min(6, b + 2);
+const batchTime = b => Math.max(8, 16 - (b - 1) * 0.8);
+const swayAmp = b => Math.min(112, 26 + b * 9);
+const swayPeriod = b => Math.max(1.7, 3.8 - b * 0.22);
+const tolerance = b => Math.max(12, 30 - b * 1.6);
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+const rgbOf = c => `rgb(${c[0] | 0},${c[1] | 0},${c[2] | 0})`;
+
+function mixOf(counts) {
+  const n = counts.reduce((a, b) => a + b, 0) || 1;
+  return [0, 1, 2].map(ch => counts.reduce((s, k, i) => s + k * REAGENTS[i][ch], 0) / n);
+}
+function randomRecipe(size) {
+  const c = Math.floor(rand(0, size + 1));
+  const m = Math.floor(rand(0, size - c + 1));
+  return [c, m, size - c - m];
+}
+// Pull vector is clamped to MAX_PULL; launch only when pulled down far enough.
+function pullVec(p) {
+  let dx = p.x - ANCHOR.x, dy = p.y - ANCHOR.y;
+  const len = Math.hypot(dx, dy);
+  if (len > MAX_PULL) { dx *= MAX_PULL / len; dy *= MAX_PULL / len; }
+  return { dx, dy };
+}
+function glowSprite(c) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const g = cv.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(255,255,255,1)');
+  grd.addColorStop(0.25, rgba(c, 0.9));
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return cv;
+}
+function loadBest() {
+  try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; }
+}
+
+function createEngine(canvas, onPhase) {
+  const ctx = canvas.getContext('2d');
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  const sprites = REAGENTS.map(glowSprite);
+  let audio = null;
+  let best = loadBest();
+  let raf = 0, last = performance.now();
+
+  const makeState = () => ({
+    phase: 'menu', score: 0, lives: 3, batch: 0, size: 3, n: 0,
+    recipe: [0, 0, 0], target: [0, 0, 0], mixSum: [0, 0, 0],
+    reagent: 0, drop: null, judgeT: 0, timeLeft: 0, combo: 0,
+    time: 0, amp: swayAmp(1), period: swayPeriod(1),
+    shake: 0, flash: 0, particles: [], popups: [],
+    aiming: false, pointer: null, down: null,
+  });
+  let S = makeState();
+  nextBatch();
+
+  function ensureAudio() {
+    if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; } }
+    if (audio && audio.state === 'suspended') audio.resume();
+  }
+  function tone(f, dur, type = 'sine', vol = 0.12, slide = 0, delay = 0) {
+    if (!audio) return;
+    const t = audio.currentTime + delay;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+
+  function flaskX() { return CENTER + S.amp * Math.sin(2 * Math.PI * S.time / S.period); }
+  function mixNow() { return S.n > 0 ? S.mixSum.map(v => v / S.n) : null; }
+  function liquidTop() { return BASE_Y - (S.n / S.size) * (BASE_Y - MOUTH_Y - 14); }
+
+  function burst(x, y, c, count) {
+    for (let i = 0; i < count; i++) {
+      const a = rand(0, Math.PI * 2), v = rand(60, 240);
+      S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, life: 0, max: rand(0.35, 0.7), c, r: rand(1.5, 3.5) });
+    }
+  }
+  function popup(text, x, y, color) {
+    S.popups.push({ text, x, y, color, life: 0, max: 1.1 });
+  }
+
+  function nextBatch() {
+    S.batch++;
+    S.size = batchSize(S.batch);
+    S.recipe = randomRecipe(S.size);
+    S.target = mixOf(S.recipe);
+    S.mixSum = [0, 0, 0];
+    S.n = 0;
+    S.timeLeft = batchTime(S.batch);
+    S.judgeT = 0;
+    S.amp = swayAmp(S.batch);
+    S.period = swayPeriod(S.batch);
+  }
+
+  function goPhase(p, info) {
+    S.phase = p;
+    window.__game.phase = p;
+    onPhase(p, info);
+  }
+
+  function gameOver() {
+    S.drop = null;
+    if (S.score > best) {
+      best = S.score;
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) { /* storage unavailable */ }
+    }
+    window.__game.best = best;
+    goPhase('over', { score: S.score, best });
+    sfxOver();
+  }
+
+  function batchFailed(label) {
+    S.lives--;
+    S.combo = 0;
+    S.drop = null;
+    popup(label, CENTER, 206, '#ff5fd2');
+    S.shake = 1;
+    tone(200, 0.4, 'sawtooth', 0.08, 60);
+    if (S.lives <= 0) { gameOver(); return; }
+    S.judgeT = 1.0;
+  }
+
+  function judge() {
+    const mix = S.mixSum.map(v => v / S.size);
+    const d = dist(mix, S.target), tol = tolerance(S.batch);
+    S.drop = null;
+    if (d <= tol) {
+      const mult = 1 + Math.min(4, S.combo);
+      const pts = Math.round((100 + 60 * (1 - d / tol)) * mult);
+      S.score += pts;
+      S.combo++;
+      S.flash = 1;
+      popup(`PERFECT +${pts}`, CENTER, 206, '#7dfcff');
+      burst(CENTER, MOUTH_Y + 40, S.target, 40);
+      [523, 659, 784].forEach((f, i) => tone(f, 0.2, 'triangle', 0.1, 0, i * 0.07));
+      S.judgeT = 1.0;
+    } else if (d <= tol * 2.2) {
+      S.score += 20;
+      S.combo = 0;
+      popup('CLOSE +20', CENTER, 206, '#ffd166');
+      tone(440, 0.15, 'sine', 0.1);
+      S.judgeT = 1.0;
+    } else {
+      batchFailed('OFF HUE');
+    }
+  }
+
+  function land(color, x) {
+    const c = REAGENTS[color];
+    S.mixSum = S.mixSum.map((v, i) => v + c[i]);
+    S.n++;
+    S.score += 5;
+    popup('+5', flaskX(), MOUTH_Y + 26, rgbOf(c));
+    burst(flaskX(), liquidTop(), c, 14);
+    tone(660 + S.n * 60, 0.12, 'sine', 0.12);
+    if (S.n >= S.size) judge();
+  }
+
+  function miss(x, y) {
+    burst(x, y, [255, 255, 255], 8);
+    tone(200, 0.1, 'square', 0.04, 120);
+  }
+
+  function stepDrop(dt) {
+    const d = S.drop;
+    const prevY = d.y;
+    d.vy += G * dt;
+    d.x += d.vx * dt;
+    d.y += d.vy * dt;
+    if (prevY < MOUTH_Y && d.y >= MOUTH_Y) {          // falling through the rim
+      S.drop = null;
+      if (Math.abs(d.x - flaskX()) <= CATCH_HALF) land(d.color, d.x);
+      else miss(d.x, MOUTH_Y);
+    } else if (d.y > H + 30) {
+      S.drop = null;
+      miss(Math.min(W, Math.max(0, d.x)), H - 20);
+    }
+  }
+
+  function update(dt) {
+    S.time += dt;
+    S.shake = Math.max(0, S.shake - dt * 2.5);
+    S.flash = Math.max(0, S.flash - dt * 3);
+    if (S.phase === 'playing') {
+      if (S.judgeT > 0) {
+        S.judgeT -= dt;
+        if (S.judgeT <= 0 && S.phase === 'playing') nextBatch();
+      } else {
+        S.timeLeft -= dt;
+        if (S.timeLeft <= 0) batchFailed('EVAPORATED');
+      }
+      if (S.drop) stepDrop(dt);
+    }
+    for (const p of S.particles) {
+      p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt;
+    }
+    S.particles = S.particles.filter(p => p.life < p.max);
+    for (const p of S.popups) p.life += dt;
+    S.popups = S.popups.filter(p => p.life < p.max);
+  }
+
+  function trajectory(dx, dy) {
+    const vx = -dx * KX;
+    let vy = -dy * KY, x = ANCHOR.x, y = ANCHOR.y, land = null;
+    const pts = [];
+    for (let i = 0; i < 200; i++) {
+      const prevY = y;
+      vy += G / 60; x += vx / 60; y += vy / 60;
+      pts.push([x, y]);
+      if (prevY < MOUTH_Y && y >= MOUTH_Y) { land = x; break; }
+      if (y > H + 30) break;
+    }
+    return { pts, land };
+  }
+
+  function drawBackground() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0c1433');
+    g.addColorStop(1, '#05040d');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(79,168,255,0.07)';
+    ctx.lineWidth = 1;
+    const off = (S.time * 18) % 36;
+    ctx.beginPath();
+    for (let y = off; y < H; y += 36) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+    ctx.stroke();
+  }
+
+  function drawFlask() {
+    const cx = flaskX();
+    const path = new Path2D();
+    path.moveTo(cx - MOUTH_HALF, MOUTH_Y);
+    path.lineTo(cx - BASE_HALF, BASE_Y);
+    path.lineTo(cx + BASE_HALF, BASE_Y);
+    path.lineTo(cx + MOUTH_HALF, MOUTH_Y);
+    path.closePath();
+    // catch beam: where a drop will be taken in
+    ctx.fillStyle = 'rgba(125,252,255,0.05)';
+    ctx.fillRect(cx - CATCH_HALF, 0, CATCH_HALF * 2, MOUTH_Y);
+    ctx.save();
+    ctx.clip(path);
+    if (S.n > 0) {
+      const top = liquidTop(), col = mixNow();
+      ctx.fillStyle = rgba(col, 0.88);
+      ctx.fillRect(cx - MOUTH_HALF - 2, top, MOUTH_HALF * 2 + 4, BASE_Y - top + 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.fillRect(cx - MOUTH_HALF - 2, top, MOUTH_HALF * 2 + 4, 3);
+    }
+    ctx.restore();
+    ctx.save();
+    ctx.shadowColor = '#7dfcff';
+    ctx.shadowBlur = 14;
+    ctx.strokeStyle = 'rgba(180,240,255,0.9)';
+    ctx.lineWidth = 3;
+    ctx.stroke(path);
+    ctx.beginPath();
+    ctx.moveTo(cx - MOUTH_HALF - 8, MOUTH_Y);
+    ctx.lineTo(cx + MOUTH_HALF + 8, MOUTH_Y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawLauncher() {
+    const c = REAGENTS[S.reagent];
+    ctx.save();
+    ctx.shadowColor = rgbOf(c);
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(ANCHOR.x, ANCHOR.y, 16, 0, Math.PI * 2);
+    ctx.fillStyle = rgba(c, 0.3);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = rgbOf(c);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(228,236,255,0.7)';
+    ctx.font = 'bold 11px Segoe UI, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`TAP: ${REAGENT_NAMES[S.reagent]}`, ANCHOR.x, ANCHOR.y + 32);
+  }
+
+  function drawAim() {
+    if (!S.aiming || !S.pointer || S.phase !== 'playing') return;
+    const { dx, dy } = pullVec(S.pointer);
+    const c = REAGENTS[S.reagent];
+    ctx.save();
+    ctx.setLineDash([3, 6]);
+    ctx.strokeStyle = 'rgba(228,236,255,0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ANCHOR.x, ANCHOR.y);
+    ctx.lineTo(ANCHOR.x + dx, ANCHOR.y + dy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    if (dy >= MIN_PULL) {
+      const { pts, land } = trajectory(dx, dy);
+      ctx.fillStyle = rgba(c, 0.8);
+      pts.forEach((p, i) => { if (i % 3 === 0) { ctx.beginPath(); ctx.arc(p[0], p[1], 2, 0, Math.PI * 2); ctx.fill(); } });
+      if (land !== null) {
+        const ok = Math.abs(land - flaskX()) <= CATCH_HALF;
+        ctx.strokeStyle = ok ? '#7dfcff' : '#ff5fd2';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(land, MOUTH_Y, 9, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = 'rgba(228,236,255,0.8)';
+      ctx.font = 'bold 13px Segoe UI, Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('PULL DOWN TO LOB', ANCHOR.x, ANCHOR.y + 62);
+    }
+    ctx.restore();
+  }
+
+  function drawDrop() {
+    if (!S.drop) return;
+    const d = S.drop;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(sprites[d.color], d.x - 14, d.y - 14, 28, 28);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  function drawFx() {
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of S.particles) {
+      ctx.globalAlpha = 1 - p.life / p.max;
+      ctx.fillStyle = rgbOf(p.c);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const p of S.popups) {
+      ctx.globalAlpha = Math.max(0, 1 - p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.font = 'bold 16px Segoe UI, Arial, sans-serif';
+      ctx.fillText(p.text, p.x, p.y - p.life * 30);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHud() {
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(228,236,255,0.7)';
+    ctx.font = 'bold 10px Segoe UI, Arial, sans-serif';
+    ctx.fillText('SCORE', 16, 14);
+    ctx.fillStyle = '#e4ecff';
+    ctx.font = 'bold 24px Segoe UI, Arial, sans-serif';
+    ctx.fillText(String(S.score), 16, 36);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(228,236,255,0.7)';
+    ctx.font = 'bold 10px Segoe UI, Arial, sans-serif';
+    ctx.fillText('BEST', W - 16, 14);
+    ctx.fillStyle = '#ffd166';
+    ctx.font = 'bold 24px Segoe UI, Arial, sans-serif';
+    ctx.fillText(String(Math.max(best, S.score)), W - 16, 36);
+
+    // lives
+    for (let i = 0; i < 3; i++) {
+      const x = CENTER - 22 + i * 22;
+      ctx.beginPath();
+      ctx.arc(x, 26, 7, 0, Math.PI * 2);
+      if (i < S.lives) { ctx.fillStyle = '#ff5fd2'; ctx.fill(); }
+      else { ctx.strokeStyle = 'rgba(255,95,210,0.4)'; ctx.lineWidth = 2; ctx.stroke(); }
+    }
+
+    // target vs current mix
+    const mix = mixNow();
+    const sw = (x, col, label) => {
+      ctx.save();
+      ctx.shadowColor = rgbOf(col);
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(x, 80, 22, 0, Math.PI * 2);
+      ctx.fillStyle = rgbOf(col);
+      ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = 'rgba(228,236,255,0.75)';
+      ctx.font = 'bold 10px Segoe UI, Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, x, 112);
+    };
+    sw(CENTER - 62, S.target, 'TARGET');
+    sw(CENTER + 62, mix || [30, 34, 52], mix ? 'MIX' : 'EMPTY');
+    if (S.combo > 1) {
+      ctx.fillStyle = '#7dfcff';
+      ctx.font = 'bold 13px Segoe UI, Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`COMBO x${1 + Math.min(4, S.combo)}`, CENTER, 80);
+    }
+
+    // batch timer
+    const frac = S.judgeT > 0 ? 1 : Math.max(0, S.timeLeft / batchTime(S.batch));
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(16, 130, W - 32, 6);
+    ctx.fillStyle = frac > 0.3 ? '#7dfcff' : '#ff5fd2';
+    ctx.fillRect(16, 130, (W - 32) * frac, 6);
+
+    // batch pips
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(228,236,255,0.75)';
+    ctx.font = 'bold 11px Segoe UI, Arial, sans-serif';
+    ctx.fillText(`BATCH ${S.batch}`, CENTER, 152);
+    for (let i = 0; i < S.size; i++) {
+      ctx.beginPath();
+      ctx.arc(CENTER + (i - (S.size - 1) / 2) * 14, 168, 4, 0, Math.PI * 2);
+      if (i < S.n) { ctx.fillStyle = '#7dfcff'; ctx.fill(); }
+      else { ctx.strokeStyle = 'rgba(125,252,255,0.5)'; ctx.lineWidth = 1.5; ctx.stroke(); }
+    }
+    if (S.phase === 'playing' && S.batch === 1 && S.score < 10 && !S.drop) {
+      ctx.fillStyle = 'rgba(228,236,255,0.6)';
+      ctx.font = '12px Segoe UI, Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('DRAG BACK · RELEASE TO LOB · TAP TO SWAP', CENTER, 640);
+    }
+  }
+
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.save();
+    if (S.shake > 0) ctx.translate(rand(-1, 1) * S.shake * 8, rand(-1, 1) * S.shake * 8);
+    drawBackground();
+    drawFlask();
+    drawLauncher();
+    drawAim();
+    drawDrop();
+    drawFx();
+    drawHud();
+    ctx.restore();
+    if (S.flash > 0) {
+      ctx.fillStyle = `rgba(125,252,255,${S.flash * 0.25})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  function publish() {
+    Object.assign(window.__game, {
+      score: S.score, best, lives: S.lives, batch: S.batch, size: S.size, n: S.n,
+      target: S.target, mix: mixNow(), reagent: S.reagent, reagents: REAGENTS,
+      ready: S.phase === 'playing' && S.judgeT <= 0 && !S.drop,
+      timeLeft: S.timeLeft,
+      sway: { base: CENTER, amp: S.amp, period: S.period, time: S.time },
+      flaskX: flaskX(),
+      physics: { ax: ANCHOR.x, ay: ANCHOR.y, mouthY: MOUTH_Y, G, KX, KY, minPull: MIN_PULL, maxPull: MAX_PULL },
+    });
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    update(dt);
+    draw();
+    publish();
+    raf = requestAnimationFrame(frame);
+  }
+
+  // ---- input: one Pointer Events path for mouse and touch ----
+  const toLogical = e => {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+  };
+  const onDown = e => {
+    if (S.phase !== 'playing') return;
+    ensureAudio();
+    canvas.setPointerCapture(e.pointerId);
+    const p = toLogical(e);
+    S.down = { x: p.x, y: p.y, t: performance.now(), moved: 0 };
+    S.pointer = p;
+    S.aiming = !S.drop && S.judgeT <= 0;
+  };
+  const onMove = e => {
+    if (!S.down) return;
+    const p = toLogical(e);
+    S.pointer = p;
+    S.down.moved = Math.max(S.down.moved, Math.hypot(p.x - S.down.x, p.y - S.down.y));
+  };
+  const onUp = e => {
+    if (!S.down) return;
+    const p = toLogical(e);
+    S.pointer = p;
+    const quick = S.down.moved < 12 && performance.now() - S.down.t < 450;
+    S.down = null;
+    if (quick) {
+      S.reagent = (S.reagent + 1) % 3;
+      tone(900, 0.05, 'square', 0.05);
+    } else if (S.aiming) {
+      launch(p);
+    }
+    S.aiming = false;
+  };
+  const onCancel = () => { S.down = null; S.aiming = false; };
+  function launch(p) {
+    const { dx, dy } = pullVec(p);
+    if (dy < MIN_PULL) return;
+    S.drop = { x: ANCHOR.x, y: ANCHOR.y, vx: -dx * KX, vy: -dy * KY, color: S.reagent };
+    tone(520, 0.18, 'triangle', 0.1, 220);
+  }
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onCancel);
+
+  function sfxOver() {
+    tone(330, 0.5, 'triangle', 0.1, 110);
+  }
+
+  function start() {
+    ensureAudio();
+    const keepBest = best;
+    S = makeState();
+    best = keepBest;
+    S.phase = 'playing';
+    nextBatch();
+    window.__game.score = 0;
+    goPhase('playing', null);
+  }
+
+  raf = requestAnimationFrame(frame);
+  publish();
+
+  return {
+    start,
+    destroy() {
+      cancelAnimationFrame(raf);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onCancel);
+    },
+  };
+}
+
+function Overlay({ phase, info, onStart }) {
+  if (phase === 'playing') return null;
+  return (
+    <div className="overlay">
+      {phase === 'menu' ? (
+        <>
+          <div className="title">FLASK LOB</div>
+          <div className="tag">Drag back, release to lob reagent into the swaying flask. Match the target colour.</div>
+        </>
+      ) : (
+        <>
+          <div className="title">BATCH SPOILED</div>
+          <div className="stat">Score<b>{info.score}</b></div>
+          <div className="stat">Best<b>{info.best}</b></div>
+        </>
+      )}
+      <button data-testid="start-btn" onClick={onStart}>{phase === 'menu' ? 'START' : 'PLAY AGAIN'}</button>
+    </div>
+  );
+}
+
+function App() {
+  const [phase, setPhase] = useState('menu');
+  const [info, setInfo] = useState({ score: 0, best: 0 });
+  const canvasRef = useRef(null);
+  const engineRef = useRef(null);
+  useEffect(() => {
+    const eng = createEngine(canvasRef.current, (p, i) => {
+      setPhase(p);
+      if (i) setInfo(i);
+    });
+    engineRef.current = eng;
+    return () => eng.destroy();
+  }, []);
+  return (
+    <div className="stage-box">
+      <canvas ref={canvasRef} data-testid="stage" />
+      <Overlay phase={phase} info={info} onStart={() => engineRef.current.start()} />
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
