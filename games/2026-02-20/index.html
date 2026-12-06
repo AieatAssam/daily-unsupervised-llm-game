@@ -220,6 +220,22 @@
         }
       }
 
+      // Test contract: read-only state for bots, live every frame.
+      function publish(g, now, canvas) {
+        const rect = canvas.getBoundingClientRect();
+        const sx = rect.width / canvas.width, sy = rect.height / canvas.height;
+        window.__game = {
+          phase: g.phase === 'gameover' ? 'over' : g.phase === 'menu' ? 'menu' : 'playing',
+          score: g.score, lives: g.lives, combo: g.combo,
+          targetR: TARGET_R * sx,
+          circles: g.phase !== 'playing' ? [] : g.circles.filter(c => !c.hit).map(c => {
+            const p = Math.min((now - c.startTime) / c.duration, 1);
+            return { x: rect.left + c.x * sx, y: rect.top + c.y * sy,
+                     r: (MIN_R + (MAX_R - MIN_R) * p) * sx, msToTarget: ((TARGET_R - MIN_R) / (MAX_R - MIN_R) - p) * c.duration };
+          }),
+        };
+      }
+
       function startGame(g, canvas) {
         if (!g.audioCtx) g.audioCtx = makeAudioCtx();
         g.phase         = 'countdown';
@@ -439,6 +455,7 @@
                     g.highScore = g.score;
                     localStorage.setItem('chronoPop_highScore', String(g.score));
                   }
+                  localStorage.setItem('arcade.2026-02-20.best', String(g.highScore));
                 }
                 syncUi();
               }
@@ -451,6 +468,7 @@
             });
           }
 
+          publish(g, now, canvas);
           draw(now);
           rafRef.current = requestAnimationFrame(tick);
         }
@@ -510,7 +528,7 @@
 
       return (
         <div id="game-container" style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
-          <canvas ref={canvasRef} style={{ position: 'absolute', top: 0, left: 0 }} />
+          <canvas ref={canvasRef} style={{ position: 'absolute', top: 0, left: 0, touchAction: 'none' }} />
 
           {/* ── HUD ─────────────────────────────────────────────────────────── */}
           {phase === 'playing' && (
@@ -573,7 +591,7 @@
                   Best Score: {highScore}
                 </div>
               )}
-              <div onClick={() => { startGame(G.current, canvasRef.current); syncUi(); }} style={{
+              <div role="button" data-testid="start-btn" onPointerDown={e => e.stopPropagation()} onClick={() => { startGame(G.current, canvasRef.current); syncUi(); }} style={{
                 padding: '16px 52px', borderRadius: 50, cursor: 'pointer',
                 background: 'linear-gradient(135deg, #ff006e, #7b2fff)',
                 color: '#fff', fontSize: 18, fontWeight: 900, letterSpacing: 3,
@@ -621,7 +639,7 @@
               )}
               <div style={{ color: '#666', fontSize: 14, marginBottom: 6 }}>Best: {highScore}</div>
               <div style={{ color: '#666', fontSize: 14, marginBottom: 36 }}>Max Combo: ×{maxCombo}</div>
-              <div onClick={() => { startGame(G.current, canvasRef.current); syncUi(); }} style={{
+              <div role="button" data-testid="start-btn" onPointerDown={e => e.stopPropagation()} onClick={() => { startGame(G.current, canvasRef.current); syncUi(); }} style={{
                 padding: '14px 44px', borderRadius: 50, cursor: 'pointer',
                 background: 'linear-gradient(135deg, #ff006e, #7b2fff)',
                 color: '#fff', fontSize: 16, fontWeight: 900, letterSpacing: 3,

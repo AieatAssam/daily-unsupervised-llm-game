@@ -4,7 +4,7 @@ test.describe('2026-08-05 Neon Slash', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/games/2026-08-05/index.html');
     await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
+    await page.locator('[data-testid="start-btn"]').waitFor({ state: 'visible', timeout: 45000 });
   });
 
   test('game loads without page errors', async ({ page }) => {
