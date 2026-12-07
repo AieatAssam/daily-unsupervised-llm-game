@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Lava Ledger</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #07040f; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #root { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .stage-box {
+    position: relative;
+    width: min(100vw, calc(100vh * 375 / 667));
+    aspect-ratio: 375 / 667;
+    touch-action: none;
+  }
+  canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none;
+  }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 24px; text-align: center; color: #ffeedd;
+    background: rgba(7, 4, 15, 0.74);
+  }
+  .title {
+    font-size: 40px; font-weight: 800; letter-spacing: 3px; color: #ffb347;
+    text-shadow: 0 0 14px #ff7a2f, 0 0 32px #ff7a2f66;
+  }
+  .tag { font-size: 16px; line-height: 1.4; max-width: 310px; opacity: 0.95; }
+  .stat { font-size: 16px; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85; }
+  .stat b { display: block; font-size: 30px; color: #7dfcff; opacity: 1; }
+  button {
+    min-width: 200px; min-height: 52px; border: 0; border-radius: 26px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #07040f;
+    background: linear-gradient(90deg, #ffb347, #ff2d6f);
+    box-shadow: 0 0 18px #ff7a2f88; cursor: pointer; touch-action: manipulation;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Test contract: read-only state for bots, kept live by the engine.
+window.__game = { phase: 'menu', score: 0, best: 0 };
+
+const BEST_KEY = 'arcade.2026-12-07.best';
+const W = 375, H = 667;
+const BUCKET_Y = 600, BUCKET_HALF = 46;   // catch bucket centre line and half width
+const CATCH_TOP = 586, CATCH_BOT = 608;   // drops inside this band are caught
+const ZONE_Y = 520;                        // pointer-down below this drags the bucket, above vents
+const CAP = 12, MIN_VENT = 3, LIVES = 3;
+const CLEAR_AT = 2.4;                      // seconds until a vented ash returns as crust
+
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+const ORANGE = [255, 150, 60], HOT = [255, 45, 111], CYAN = [125, 252, 255], GOLD = [255, 209, 102];
+
+function newRun() {
+  return {
+    t: 0, spawnIn: 0.8,
+    drops: [],      // {x, y, vy, kind: 'magma'|'ash'|'crust', r, dead}
+    pending: [],    // {x, at}: cleared ash returning as crust
+    rings: [], parts: [], pops: [],
+    bucket: { x: W / 2, tx: W / 2 }, dragging: false,
+    res: 0, combo: 0, lives: LIVES, score: 0,
+    shake: 0, flash: 0,
+  };
+}
+const mult = combo => 1 + Math.min(3, Math.floor(combo / 5));
+
+function makeBackground(dpr) {
+  const cv = document.createElement('canvas');
+  cv.width = W * dpr; cv.height = H * dpr;
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const grd = g.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0, '#07040f'); grd.addColorStop(0.6, '#14081f'); grd.addColorStop(1, '#2a0c14');
+  g.fillStyle = grd; g.fillRect(0, 0, W, H);
+  const rg = g.createRadialGradient(W / 2, H, 10, W / 2, H, 320);
+  rg.addColorStop(0, 'rgba(255,110,40,0.45)'); rg.addColorStop(1, 'rgba(255,110,40,0)');
+  g.fillStyle = rg; g.fillRect(0, 0, W, H);
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 9301 + 49297) % 233280) / 233280);
+  for (let i = 0; i < 70; i++) {
+    g.fillStyle = `rgba(255,230,200,${0.15 + rnd() * 0.45})`;
+    g.fillRect(rnd() * W, rnd() * H * 0.7, 1 + rnd(), 1 + rnd());
+  }
+  return cv;
+}
+
+function App() {
+  const [phase, setPhase] = useState('menu');
+  const [result, setResult] = useState({ score: 0, best: 0 });
+  const api = useRef({});
+  const stageRef = useRef(null);
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    const stage = stageRef.current, canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    const bg = makeBackground(dpr);
+
+    let best = 0;
+    try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}
+    window.__game.best = best;
+
+    let run = newRun();
+    let mode = 'menu';
+    let audio = null;
+    let last = performance.now();
+    let raf = 0;
+
+    const ensureAudio = () => {
+      if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; } }
+      if (audio && audio.state === 'suspended') audio.resume();
+    };
+    const tone = (f, dur, type = 'sine', vol = 0.1, slide = 0) => {
+      if (!audio) return;
+      const t = audio.currentTime;
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f, t);
+      if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f * slide), t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(audio.destination);
+      o.start(t); o.stop(t + dur + 0.02);
+    };
+    const burst = (x, y, color, n, speed) => {
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2, s = speed * (0.4 + Math.random() * 0.8);
+        run.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60, life: 0.5 + Math.random() * 0.4, max: 0.9, color, size: 2 + Math.random() * 2.5 });
+      }
+    };
+    const pop = (x, y, text, color) => run.pops.push({ x, y, text, color, age: 0 });
+    const clampX = x => Math.max(BUCKET_HALF, Math.min(W - BUCKET_HALF, x));
+
+    const spawn = (kind, x) => {
+      const r = kind === 'magma' ? 9 : kind === 'ash' ? 11 : 13;
+      run.drops.push({ x, y: -16, vy: Math.min(290, 115 + run.t * 2.2), kind, r, dead: false });
+    };
+
+    const end = () => {
+      mode = 'over';
+      const score = run.score;
+      if (score > best) best = score;
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {}
+      tone(180, 0.6, 'triangle', 0.14, 0.3);
+      setResult({ score, best });
+      setPhase('over');
+    };
+
+    const catchDrop = d => {
+      if (d.kind === 'magma') {
+        if (run.res < CAP) {
+          const m = mult(run.combo);
+          run.res++; run.combo++; run.score += m;
+          pop(d.x, BUCKET_Y - 30, '+' + m, '#ffb347');
+          burst(d.x, BUCKET_Y - 10, [255, 180, 80], 6, 90);
+          tone(520 + run.res * 35, 0.08, 'triangle', 0.09);
+        } else {
+          run.combo = 0;
+          pop(d.x, BUCKET_Y - 30, 'FULL', '#ffd166');
+          tone(190, 0.15, 'square', 0.05);
+        }
+      } else {
+        run.lives--; run.combo = 0; run.shake = 0.35; run.flash = 0.5;
+        burst(d.x, BUCKET_Y - 4, HOT, 26, 230);
+        tone(130, 0.35, 'sawtooth', 0.12, 0.5);
+        if (run.lives <= 0) end();
+      }
+    };
+
+    const vent = () => {
+      if (mode !== 'playing') return;
+      ensureAudio();
+      if (run.res < MIN_VENT) {
+        pop(W / 2, ZONE_Y - 10, 'NEED ' + MIN_VENT + ' MAGMA', GOLD);
+        tone(200, 0.1, 'square', 0.05);
+        return;
+      }
+      const R = 46 + run.res * 11, cx = run.bucket.x, cy = BUCKET_Y;
+      let cleared = 0;
+      for (const d of run.drops) {
+        if (d.dead || d.kind !== 'ash' || Math.hypot(d.x - cx, d.y - cy) > R) continue;
+        d.dead = true; cleared++;
+        run.pending.push({ x: d.x, at: run.t + CLEAR_AT });
+        const m = mult(run.combo);
+        run.score += 6 * m; run.combo++;
+        pop(d.x, d.y - 12, '+' + 6 * m, '#7dfcff');
+        burst(d.x, d.y, CYAN, 14, 180);
+      }
+      run.rings.push({ x: cx, y: cy, R, age: 0 });
+      run.res = 0;
+      run.shake = Math.max(run.shake, 0.12);
+      tone(cleared ? 300 : 160, 0.5, 'sine', 0.12, 2.4);
+    };
+
+    const start = () => {
+      ensureAudio();
+      run = newRun();
+      mode = 'playing';
+      setPhase('playing');
+      tone(440, 0.12, 'triangle', 0.1, 1.5);
+    };
+    api.current.start = start;
+
+    const step = dt => {
+      const r = run, b = r.bucket;
+      r.t += dt;
+      const mv = Math.max(-760 * dt, Math.min(760 * dt, b.tx - b.x));
+      b.x += mv;
+
+      r.spawnIn -= dt;
+      if (r.spawnIn <= 0) {
+        r.spawnIn = Math.max(0.34, 0.92 - r.t * 0.011) * (0.75 + Math.random() * 0.5);
+        const ashP = r.t < 4 ? 0 : Math.min(0.4, 0.12 + r.t * 0.0045);
+        spawn(Math.random() < ashP ? 'ash' : 'magma', 22 + Math.random() * (W - 44));
+      }
+      for (let i = r.pending.length - 1; i >= 0; i--) {
+        if (r.t >= r.pending[i].at) { spawn('crust', r.pending[i].x); r.pending.splice(i, 1); }
+      }
+
+      for (const d of r.drops) {
+        if (d.dead) continue;
+        d.y += d.vy * dt;
+        if (d.y >= CATCH_TOP && d.y <= CATCH_BOT && Math.abs(d.x - b.x) < BUCKET_HALF) {
+          d.dead = true;
+          catchDrop(d);
+          if (mode !== 'playing') return;
+        } else if (d.y > H - 30) {
+          d.dead = true;
+          if (d.kind === 'magma') burst(d.x, H - 28, [255, 120, 50], 4, 60);
+          else burst(d.x, H - 28, [120, 90, 110], 4, 60);
+        }
+      }
+      r.drops = r.drops.filter(d => !d.dead);
+
+      for (const p of r.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.life -= dt; }
+      r.parts = r.parts.filter(p => p.life > 0);
+      for (const q of r.rings) q.age += dt;
+      r.rings = r.rings.filter(q => q.age < 0.4);
+      for (const p of r.pops) { p.age += dt; p.y -= 40 * dt; }
+      r.pops = r.pops.filter(p => p.age < 0.9);
+      r.shake = Math.max(0, r.shake - dt);
+      r.flash = Math.max(0, r.flash - dt * 2.5);
+      r.score = r.score | 0;
+    };
+
+    const draw = now => {
+      const r = run, t = now / 1000;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.drawImage(bg, 0, 0, W, H);
+      ctx.save();
+      if (r.shake > 0) ctx.translate((Math.random() - 0.5) * r.shake * 26, (Math.random() - 0.5) * r.shake * 26);
+
+      // lava floor
+      const lg = ctx.createLinearGradient(0, H - 70, 0, H);
+      lg.addColorStop(0, 'rgba(255,90,30,0)'); lg.addColorStop(1, 'rgba(255,90,30,0.5)');
+      ctx.fillStyle = lg; ctx.fillRect(0, H - 70, W, 70);
+      ctx.beginPath(); ctx.moveTo(0, H);
+      for (let x = 0; x <= W; x += 12) ctx.lineTo(x, H - 20 + Math.sin(x * 0.05 + t * 3) * 3);
+      ctx.lineTo(W, H); ctx.closePath();
+      ctx.fillStyle = 'rgba(255,122,47,0.75)'; ctx.fill();
+
+      // ghosts of crust coming back from earlier vents
+      for (const p of r.pending) {
+        const left = Math.max(0, p.at - r.t);
+        ctx.strokeStyle = rgba(ORANGE, 0.3 + 0.25 * Math.sin(t * 8));
+        ctx.lineWidth = 2; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.arc(p.x, 22, 12, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = rgba(ORANGE, 0.8); ctx.font = 'bold 11px Arial'; ctx.textAlign = 'center';
+        ctx.fillText(left.toFixed(1), p.x, 44);
+      }
+
+      // drops
+      for (const d of r.drops) {
+        if (d.kind === 'magma') {
+          const gr = ctx.createRadialGradient(d.x, d.y, 0, d.x, d.y, d.r * 2.2);
+          gr.addColorStop(0, rgba([255, 200, 120], 0.95)); gr.addColorStop(1, rgba(ORANGE, 0));
+          ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(d.x, d.y, d.r * 2.2, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#fff3c4'; ctx.beginPath(); ctx.arc(d.x, d.y, d.r * 0.5, 0, Math.PI * 2); ctx.fill();
+        } else if (d.kind === 'ash') {
+          const pulse = 0.5 + 0.5 * Math.sin(t * 10);
+          ctx.strokeStyle = rgba(HOT, 0.4 + 0.5 * pulse); ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(d.x, d.y, d.r + 3, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#2a1a2e'; ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.fillStyle = '#4a2418'; ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#ff7a2f'; ctx.lineWidth = 2; ctx.setLineDash([5, 3]);
+          ctx.beginPath(); ctx.arc(d.x, d.y, d.r - 2, 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+
+      // bucket
+      const bx = r.bucket.x, L = bx - BUCKET_HALF, R = bx + BUCKET_HALF;
+      const lh = 24 * (r.res / CAP);
+      if (lh > 0) {
+        const lq = ctx.createLinearGradient(0, BUCKET_Y + 12 - lh, 0, BUCKET_Y + 12);
+        lq.addColorStop(0, '#ffd166'); lq.addColorStop(1, '#ff4d1a');
+        ctx.fillStyle = lq; ctx.fillRect(L + 7, BUCKET_Y + 12 - lh, 2 * BUCKET_HALF - 14, lh);
+      }
+      const cup = () => {
+        ctx.beginPath();
+        ctx.moveTo(L, BUCKET_Y - 14); ctx.lineTo(L + 8, BUCKET_Y + 14);
+        ctx.lineTo(R - 8, BUCKET_Y + 14); ctx.lineTo(R, BUCKET_Y - 14);
+      };
+      cup(); ctx.strokeStyle = rgba(CYAN, 0.25); ctx.lineWidth = 10; ctx.stroke();
+      cup(); ctx.strokeStyle = rgba(CYAN, 1); ctx.lineWidth = 3; ctx.stroke();
+
+      // vent rings
+      for (const q of r.rings) {
+        const k = Math.min(1, q.age / 0.35);
+        ctx.strokeStyle = rgba(CYAN, 1 - q.age / 0.4); ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(q.x, q.y, q.R * k, 0, Math.PI * 2); ctx.stroke();
+      }
+
+      // particles
+      for (const p of r.parts) {
+        ctx.globalAlpha = Math.max(0, p.life / p.max);
+        ctx.fillStyle = rgba(p.color, 1);
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // labels
+      ctx.textAlign = 'center';
+      if (r.res >= MIN_VENT) {
+        ctx.fillStyle = '#ffd166'; ctx.font = 'bold 13px Arial';
+        ctx.fillText('VENT READY', bx, BUCKET_Y - 30);
+      }
+      ctx.fillStyle = 'rgba(255,220,180,0.9)'; ctx.font = 'bold 12px Arial';
+      ctx.fillText('MAGMA ' + r.res + '/' + CAP, bx, BUCKET_Y + 34);
+      for (const p of r.pops) {
+        ctx.globalAlpha = Math.max(0, 1 - p.age / 0.9);
+        ctx.fillStyle = p.color; ctx.font = 'bold 17px Arial';
+        ctx.fillText(p.text, p.x, p.y);
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+
+      // hud (not shaken)
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffd166'; ctx.font = 'bold 34px "Segoe UI", Arial';
+      ctx.fillText(String(r.score), 18, 44);
+      ctx.fillStyle = 'rgba(255,238,221,0.7)'; ctx.font = 'bold 13px Arial';
+      ctx.fillText('BEST ' + Math.max(best, r.score), 20, 64);
+      if (r.combo >= 2) {
+        ctx.fillStyle = '#ff2d6f'; ctx.font = 'bold 14px Arial';
+        ctx.fillText('COMBO ' + r.combo + '  x' + mult(r.combo), 20, 84);
+      }
+      ctx.textAlign = 'right';
+      for (let i = 0; i < LIVES; i++) {
+        ctx.beginPath(); ctx.arc(W - 22 - i * 24, 30, 8, 0, Math.PI * 2);
+        if (i < r.lives) { ctx.fillStyle = '#ff2d6f'; ctx.fill(); }
+        else { ctx.strokeStyle = 'rgba(255,45,111,0.5)'; ctx.lineWidth = 2; ctx.stroke(); }
+      }
+      if (r.flash > 0) {
+        ctx.fillStyle = rgba(HOT, r.flash * 0.3); ctx.fillRect(0, 0, W, H);
+      }
+    };
+
+    const syncState = () => {
+      const r = run;
+      window.__game = {
+        phase: mode,
+        score: mode === 'menu' ? 0 : r.score,
+        best,
+        lives: r.lives,
+        combo: r.combo,
+        reservoir: r.res,
+        reservoirCap: CAP,
+        ventMin: MIN_VENT,
+        bucket: { x: r.bucket.x, y: BUCKET_Y, half: BUCKET_HALF },
+        drops: r.drops.map(d => ({ x: d.x, y: d.y, kind: d.kind, r: d.r })),
+        pending: r.pending.map(p => ({ x: p.x, inSec: Math.max(0, p.at - r.t) })),
+      };
+    };
+
+    const frame = now => {
+      const dt = Math.min(0.033, (now - last) / 1000);
+      last = now;
+      if (mode === 'playing') step(dt);
+      draw(now);
+      syncState();
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+
+    const toGame = e => {
+      const rect = stage.getBoundingClientRect();
+      return { x: (e.clientX - rect.left) * W / rect.width, y: (e.clientY - rect.top) * H / rect.height };
+    };
+    const onDown = e => {
+      if (mode !== 'playing') return;
+      ensureAudio();
+      const p = toGame(e);
+      if (p.y >= ZONE_Y) { run.dragging = true; run.bucket.tx = clampX(p.x); }
+      else vent();
+    };
+    const onMove = e => {
+      if (mode !== 'playing' || !run.dragging) return;
+      run.bucket.tx = clampX(toGame(e).x);
+    };
+    const onUp = () => { run.dragging = false; };
+    stage.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      stage.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
+
+  return (
+    <div className="stage-box" ref={stageRef} data-testid="stage">
+      <canvas ref={canvasRef} />
+      {phase === 'menu' && (
+        <div className="overlay">
+          <div className="title">LAVA LEDGER</div>
+          <div className="tag">Drag the bucket along the bottom to catch magma. Tap above it to vent a full load and clear the ash.</div>
+          <button data-testid="start-btn" onClick={() => api.current.start()}>START</button>
+        </div>
+      )}
+      {phase === 'over' && (
+        <div className="overlay">
+          <div className="title">CRUSTED OVER</div>
+          <div className="stat">Score <b>{result.score}</b></div>
+          <div className="stat">Best <b>{result.best}</b></div>
+          <button data-testid="start-btn" onClick={() => api.current.start()}>PLAY AGAIN</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
