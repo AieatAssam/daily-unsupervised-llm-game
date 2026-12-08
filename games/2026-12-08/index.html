@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Session Sweep</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #07040f; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #root { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .stage-box {
+    position: relative;
+    width: min(100vw, calc(100vh * 375 / 667));
+    aspect-ratio: 375 / 667;
+    touch-action: none;
+  }
+  canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none;
+  }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 24px; text-align: center; color: #e9f7ff;
+    background: rgba(7, 4, 15, 0.76);
+  }
+  .title {
+    font-size: 38px; font-weight: 800; letter-spacing: 2px; color: #7dfcff;
+    text-shadow: 0 0 14px #00d8ff, 0 0 32px #00d8ff66;
+  }
+  .tag { font-size: 16px; line-height: 1.45; max-width: 310px; opacity: 0.95; }
+  .stat { font-size: 16px; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85; }
+  .stat b { display: block; font-size: 30px; color: #ffd93d; opacity: 1; }
+  button {
+    min-width: 200px; min-height: 52px; border: 0; border-radius: 26px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #07040f;
+    background: linear-gradient(90deg, #7dfcff, #ffd93d);
+    box-shadow: 0 0 18px #00d8ff88; cursor: pointer; touch-action: manipulation;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Test contract: read-only state for bots, kept live by the engine.
+window.__game = { phase: 'menu', score: 0, best: 0 };
+
+const BEST_KEY = 'arcade.2026-12-08.best';
+const W = 375, H = 667;
+const CX = 187, CY = 292, R_IN = 74, R_OUT = 148;
+const N = 20;                                   // segments per sweep
+const SEG = (Math.PI * 2) / N;
+const START_ANG = -Math.PI / 2;
+const GAP = 0.05;
+const LIVES0 = 3, TIME0 = 10, TIME_CAP = 16;
+const FEE = 0.5;                                // every cut costs booking time
+const GOLD_T = 1.0, RED_T = 2.0;                // time earned per gold, lost per rival
+const GOLD_P = 0.25;
+
+// Sweep speed (segments/s), time drain (s/s), rival density all climb with run time.
+const sweepRate = t => 2.2 + Math.min(2.0, t * 0.03);
+const drainRate = t => 0.6 + Math.min(1.0, t * 0.02);
+const redChance = t => 0.14 + Math.min(0.2, t * 0.004);
+const mult = c => Math.min(5, 1 + Math.floor(c / 2));
+
+function genSweep(t) {
+  const rc = redChance(t);
+  let s = '';
+  for (let i = 0; i < N; i++) {
+    const x = Math.random();
+    s += x < rc ? 'r' : x < rc + GOLD_P ? 'g' : 'b';
+  }
+  return s;
+}
+
+function newRun() {
+  return {
+    t: 0, head: 0, segs: genSweep(0),
+    lives: LIVES0, time: TIME0, score: 0, combo: 0,
+    shake: 0, flash: 0, fx: null, parts: [], pops: [],
+    sweeps: 0,
+  };
+}
+
+function App() {
+  const [phase, setPhase] = useState('menu');
+  const [result, setResult] = useState({ score: 0, best: 0 });
+  const api = useRef({});
+  const stageRef = useRef(null);
+  const canvasRef = useRef(null);
+
+  useEffect(() => {
+    const stage = stageRef.current, canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+
+    let best = 0;
+    try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}
+    window.__game.best = best;
+
+    let run = newRun();
+    let mode = 'menu';
+    let audio = null;
+    let last = performance.now();
+    let raf = 0;
+
+    const ensureAudio = () => {
+      if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; } }
+      if (audio && audio.state === 'suspended') audio.resume();
+    };
+    const tone = (f, dur, type = 'sine', vol = 0.1, slide = 0) => {
+      if (!audio) return;
+      const o = audio.createOscillator(), g = audio.createGain();
+      const t0 = audio.currentTime;
+      o.type = type;
+      o.frequency.setValueAtTime(f, t0);
+      if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f * slide), t0 + dur);
+      g.gain.setValueAtTime(vol, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      o.connect(g); g.connect(audio.destination);
+      o.start(t0); o.stop(t0 + dur + 0.02);
+    };
+
+    const burst = (x, y, color, n, speed) => {
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2, s = speed * (0.4 + Math.random() * 0.8);
+        run.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.6 + Math.random() * 0.4, age: 0, color, size: 1.5 + Math.random() * 2 });
+      }
+    };
+    const pop = (x, y, text, color) => run.pops.push({ x, y, text, color, age: 0 });
+
+    const segPos = i => START_ANG + i * SEG;
+
+    // Claim every segment the sweep has passed since the last cut.
+    // Rivals in the claim cost a life; gold scores with a combo multiplier.
+    const cut = (reason) => {
+      const r = run;
+      const hi = Math.min(N, Math.floor(r.head));
+      if (hi <= 0) {
+        // Nothing swept yet: a skip costs only the fee and keeps the combo.
+        if (reason === 'tap') {
+          r.time -= FEE;
+          tone(220, 0.08, 'square', 0.05);
+          r.segs = genSweep(r.t); r.head = 0;
+          pop(CX, CY + 40, 'SKIP', '#8aa3c9');
+        }
+      } else {
+        let g = 0, rd = 0;
+        for (let i = 0; i < hi; i++) {
+          if (r.segs[i] === 'g') g++;
+          else if (r.segs[i] === 'r') rd++;
+        }
+        r.time -= FEE;
+        r.fx = { segs: r.segs, hi, age: 0 };
+        if (rd > 0) {
+          r.lives -= 1; r.combo = 0; r.time -= RED_T;
+          r.shake = Math.max(r.shake, 0.45); r.flash = 0.35;
+          tone(120, 0.45, 'sawtooth', 0.12, 0.5);
+          pop(CX, CY - 20, 'RIVAL HIT -1', '#ff2d55');
+          burst(CX, CY, '#ff2d55', 26, 240);
+        } else if (g > 0) {
+          const m = mult(r.combo);
+          const pts = g * 10 * m + (g >= 4 ? 25 : 0);
+          r.score += pts; r.combo++;
+          r.time += GOLD_T * g;
+          pop(CX, CY - 20, '+' + pts, '#ffd93d');
+          burst(CX, CY, '#ffd93d', 10 + g * 6, 200);
+          tone(523 + Math.min(g, 6) * 60, 0.25, 'triangle', 0.12, 1.4);
+          r.shake = Math.max(r.shake, 0.12);
+        } else {
+          r.combo = 0;
+          pop(CX, CY - 20, 'EMPTY', '#8aa3c9');
+          tone(260, 0.1, 'sine', 0.07);
+        }
+        r.time = Math.min(TIME_CAP, r.time);
+        r.head = 0; r.segs = genSweep(r.t); r.sweeps++;
+      }
+      if (r.lives <= 0 || r.time <= 0) endRun();
+    };
+
+    const endRun = () => {
+      mode = 'over';
+      best = Math.max(best, run.score);
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {}
+      window.__game.best = best;
+      setResult({ score: run.score, best });
+      setPhase('over');
+      tone(180, 0.6, 'sawtooth', 0.1, 0.3);
+    };
+
+    const start = () => {
+      ensureAudio();
+      run = newRun();
+      mode = 'playing';
+      setPhase('playing');
+      tone(440, 0.12, 'triangle', 0.1, 1.5);
+    };
+    api.current.start = start;
+
+    const step = dt => {
+      const r = run;
+      r.t += dt;
+      r.time -= drainRate(r.t) * dt;
+      r.head += sweepRate(r.t) * dt;
+      if (r.time <= 0) { r.time = 0; endRun(); return; }
+      if (r.head >= N) { r.head = N; cut('auto'); if (mode !== 'playing') return; }
+      r.shake = Math.max(0, r.shake - dt * 1.8);
+      r.flash = Math.max(0, r.flash - dt);
+      if (r.fx) { r.fx.age += dt; if (r.fx.age > 0.4) r.fx = null; }
+      for (const p of r.parts) { p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96; }
+      r.parts = r.parts.filter(p => p.age < p.life);
+      for (const p of r.pops) p.age += dt;
+      r.pops = r.pops.filter(p => p.age < 0.9);
+    };
+
+    const sector = (a0, a1, r0, r1) => {
+      ctx.beginPath();
+      ctx.arc(CX, CY, r1, a0, a1);
+      ctx.arc(CX, CY, r0, a1, a0, true);
+      ctx.closePath();
+    };
+
+    const draw = now => {
+      const r = run;
+      const dpr2 = dpr;
+      ctx.setTransform(dpr2, 0, 0, dpr2, 0, 0);
+      ctx.save();
+      if (r.shake > 0) ctx.translate((Math.random() - 0.5) * 14 * r.shake, (Math.random() - 0.5) * 14 * r.shake);
+
+      const bg = ctx.createRadialGradient(CX, CY, 20, CX, CY, 420);
+      bg.addColorStop(0, '#1d0d3a'); bg.addColorStop(1, '#07040f');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-30, -30, W + 60, H + 60);
+
+      // Guide rings
+      ctx.strokeStyle = 'rgba(125,252,255,0.12)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(CX, CY, R_OUT + 14, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(CX, CY, R_IN - 8, 0, Math.PI * 2); ctx.stroke();
+
+      const headA = START_ANG + r.head * SEG;
+      const hi = Math.min(N, Math.floor(r.head));
+
+      // Swept wedge
+      if (mode === 'playing' && r.head > 0) {
+        ctx.fillStyle = 'rgba(125,252,255,0.07)';
+        ctx.beginPath(); ctx.moveTo(CX, CY); ctx.arc(CX, CY, R_OUT + 10, START_ANG, headA); ctx.closePath(); ctx.fill();
+      }
+
+      // Segments: EQ-style radial bars
+      for (let i = 0; i < N; i++) {
+        const type = mode === 'menu' ? 'b' : r.segs[i];
+        const a0 = segPos(i) + GAP, a1 = segPos(i + 1) - GAP;
+        const passed = i < hi;
+        if (type === 'g') {
+          ctx.fillStyle = passed ? '#ffd93d' : '#6b5a1c';
+          if (passed) { ctx.shadowColor = '#ffd93d'; ctx.shadowBlur = 14; }
+          sector(a0, a1, R_IN + 8, R_OUT);
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        } else if (type === 'r') {
+          const pulse = passed ? 1 : 0.55 + 0.45 * Math.sin(now / 120 + i);
+          ctx.fillStyle = passed ? '#ff2d55' : `rgba(255,45,85,${pulse})`;
+          sector(a0, a1, R_IN + 8, R_OUT);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = passed ? '#4a3c7a' : '#241a40';
+          sector(a0, a1, R_IN + 8, R_IN + 8 + (R_OUT - R_IN) * 0.3);
+          ctx.fill();
+        }
+      }
+
+      // Cut feedback: the claimed prefix flashes and rings outward
+      if (r.fx) {
+        const k = r.fx.age / 0.4;
+        ctx.strokeStyle = `rgba(125,252,255,${1 - k})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(CX, CY, R_OUT + 10 + k * 46, START_ANG, START_ANG + r.fx.hi * SEG);
+        ctx.stroke();
+      }
+
+      // Sweep head
+      if (mode === 'playing' || mode === 'over') {
+        ctx.strokeStyle = '#7dfcff'; ctx.lineWidth = 3;
+        ctx.shadowColor = '#7dfcff'; ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.moveTo(CX + Math.cos(headA) * (R_IN + 4), CY + Math.sin(headA) * (R_IN + 4));
+        ctx.lineTo(CX + Math.cos(headA) * (R_OUT + 12), CY + Math.sin(headA) * (R_OUT + 12));
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+      }
+
+      // Hub: multiplier
+      ctx.fillStyle = '#0b0618';
+      ctx.beginPath(); ctx.arc(CX, CY, R_IN - 8, 0, Math.PI * 2); ctx.fill();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = mult(r.combo) > 1 ? '#ffd93d' : '#8aa3c9';
+      ctx.font = '800 34px Segoe UI, Arial';
+      ctx.fillText('x' + mult(r.combo), CX, CY - 4);
+      ctx.font = '700 11px Segoe UI, Arial';
+      ctx.fillStyle = '#8aa3c9';
+      ctx.fillText('COMBO ' + r.combo, CX, CY + 22);
+
+      // Particles and pops
+      for (const p of r.parts) {
+        ctx.globalAlpha = Math.max(0, 1 - p.age / p.life);
+        ctx.fillStyle = p.color;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      for (const p of r.pops) {
+        ctx.globalAlpha = Math.max(0, 1 - p.age / 0.9);
+        ctx.fillStyle = p.color;
+        ctx.font = '800 20px Segoe UI, Arial';
+        ctx.fillText(p.text, CX, p.y - p.age * 40);
+      }
+      ctx.globalAlpha = 1;
+
+      if (r.flash > 0) {
+        ctx.fillStyle = `rgba(255,45,85,${r.flash * 0.35})`;
+        ctx.fillRect(-30, -30, W + 60, H + 60);
+      }
+
+      // HUD
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#e9f7ff';
+      ctx.font = '800 40px Segoe UI, Arial';
+      ctx.fillText(String(r.score), CX, 48);
+      ctx.font = '700 13px Segoe UI, Arial';
+      ctx.fillStyle = '#8aa3c9';
+      ctx.fillText('BEST ' + best, CX, 74);
+
+      // Booking time bar
+      const low = r.time < 3 && mode === 'playing' && Math.floor(now / 180) % 2 === 0;
+      ctx.textAlign = 'left';
+      ctx.font = '700 12px Segoe UI, Arial';
+      ctx.fillStyle = low ? '#ff2d55' : '#8aa3c9';
+      ctx.fillText('STUDIO TIME', 40, 520);
+      ctx.fillStyle = '#17102b';
+      ctx.fillRect(40, 528, 295, 12);
+      ctx.fillStyle = low ? '#ff2d55' : '#7dfcff';
+      ctx.fillRect(40, 528, 295 * Math.max(0, Math.min(1, r.time / TIME_CAP)), 12);
+
+      // Lives
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#8aa3c9';
+      ctx.fillText('LIVES', 40, 570);
+      for (let i = 0; i < LIVES0; i++) {
+        ctx.fillStyle = i < r.lives ? '#ff2d55' : '#241a40';
+        ctx.beginPath(); ctx.arc(110 + i * 26, 566, 8, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#8aa3c9';
+      ctx.font = '600 13px Segoe UI, Arial';
+      ctx.fillText('Tap to cut the sweep. Cut before a red bar.', CX, 612);
+      ctx.restore();
+    };
+
+    const syncState = () => {
+      window.__game = {
+        phase: mode,
+        score: mode === 'menu' ? 0 : run.score,
+        best,
+        lives: run.lives,
+        combo: run.combo,
+        time: Number(run.time.toFixed(2)),
+        head: run.head,
+        segs: mode === 'menu' ? '' : run.segs,
+        sweeps: run.sweeps,
+      };
+    };
+
+    const frame = now => {
+      const dt = Math.min(0.033, (now - last) / 1000);
+      last = now;
+      if (mode === 'playing') step(dt);
+      draw(now);
+      syncState();
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+
+    const onDown = e => {
+      if (mode !== 'playing') return;
+      ensureAudio();
+      cut('tap');
+    };
+    stage.addEventListener('pointerdown', onDown);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      stage.removeEventListener('pointerdown', onDown);
+    };
+  }, []);
+
+  return (
+    <div className="stage-box" ref={stageRef} data-testid="stage">
+      <canvas ref={canvasRef} />
+      {phase === 'menu' && (
+        <div className="overlay">
+          <div className="title">SESSION SWEEP</div>
+          <div className="tag">A sweep runs around the dial. Tap to cut it: gold bars score and add studio time, but a cut that swept a red rival costs a life.</div>
+          <button data-testid="start-btn" onClick={() => api.current.start()}>START</button>
+        </div>
+      )}
+      {phase === 'over' && (
+        <div className="overlay">
+          <div className="title">SESSION OVER</div>
+          <div className="stat">Score <b>{result.score}</b></div>
+          <div className="stat">Best <b>{result.best}</b></div>
+          <button data-testid="start-btn" onClick={() => api.current.start()}>PLAY AGAIN</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
