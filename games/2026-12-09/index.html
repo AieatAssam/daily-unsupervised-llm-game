@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Magma Lanes</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #050206; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #root { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .stage {
+    position: relative; overflow: hidden;
+    width: min(100vw, calc(100vh * 375 / 667));
+    aspect-ratio: 375 / 667;
+    background: #0b0309; touch-action: none;
+  }
+  canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none;
+  }
+  .keys {
+    position: absolute; left: 0; right: 0; top: 70%; bottom: 0; z-index: 2;
+    display: grid; grid-template-columns: repeat(7, 1fr); grid-auto-rows: 1fr;
+    gap: 4px; padding: 4px 6px;
+    background: rgba(8, 3, 6, 0.85); touch-action: none;
+  }
+  .key {
+    min-height: 44px; min-width: 44px; padding: 0;
+    border: 1px solid rgba(255, 138, 42, 0.45); border-radius: 8px;
+    background: #1d0a08; color: #ffd08a;
+    font: 800 17px 'Segoe UI', Arial, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    touch-action: none; cursor: pointer;
+  }
+  .key:active { background: #ff8a2a; color: #1d0a08; }
+  .overlay {
+    position: absolute; inset: 0; z-index: 3;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 24px; text-align: center; color: #fff1e0;
+    background: rgba(5, 2, 6, 0.8);
+  }
+  .title {
+    font-size: 40px; font-weight: 900; letter-spacing: 2px; color: #ffd08a;
+    text-shadow: 0 0 14px #ff6a1a, 0 0 34px #ff3b1f99;
+  }
+  .tag { font-size: 16px; line-height: 1.45; max-width: 300px; }
+  .sub { font-size: 13px; line-height: 1.4; max-width: 300px; opacity: 0.7; }
+  .stat { font-size: 15px; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85; }
+  .stat b { display: block; font-size: 30px; color: #ffd93d; opacity: 1; }
+  .new { color: #b6ff5c; font-weight: 800; letter-spacing: 2px; }
+  button[data-testid="start-btn"] {
+    min-width: 200px; min-height: 52px; border: 0; border-radius: 26px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #1d0a08;
+    background: linear-gradient(90deg, #ffd08a, #ff8a2a);
+    box-shadow: 0 0 18px #ff6a1a88; cursor: pointer; touch-action: manipulation;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Test contract: window.__game is kept live by the engine (see publish()).
+window.__game = { phase: 'menu', score: 0 };
+
+const BEST_KEY = 'arcade.2026-12-09.best';
+const W = 375, H = 667;
+const ROAD_L = 59, ROAD_R = 317, ROAD_BOT = 467, CAR_Y = 392;
+const LANES = [102, 188, 274];
+const LIVES = 3;
+const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+// Gate words, by length. First letters must be unique among gates on screen,
+// so a single keypress always identifies one gate.
+const WORDS = {
+  3: ['ASH', 'HOT', 'ORE', 'RED', 'SUN', 'TAR', 'GAS'],
+  4: ['VENT', 'LAVA', 'FLUX', 'SOOT', 'RUST', 'COAL', 'MELT', 'FIRE'],
+  5: ['EMBER', 'MAGMA', 'CRUST', 'SMOKE', 'FLARE', 'BASIN'],
+  6: ['CRATER', 'SULFUR', 'BASALT', 'TEPHRA', 'PUMICE', 'GEYSER'],
+};
+
+function createEngine(canvas, onPhase) {
+  const ctx = canvas.getContext('2d');
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const S = {
+    phase: 'menu', t: 0, score: 0,
+    best: Number(localStorage.getItem(BEST_KEY)) || 0,
+    lives: LIVES, boost: 0, streak: 0,
+    lane: 1, carX: LANES[1],
+    gates: [], sel: null, nextSpawn: 1, lastLane: -1,
+    parts: [], pops: [], shake: 0, flash: 0, scroll: 0,
+  };
+  let ac = null, raf = 0, last = performance.now();
+
+  // ---- sound (created on first input) ----
+  const audio = () => {
+    if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { ac = null; } }
+    if (ac && ac.state === 'suspended') ac.resume();
+    return ac;
+  };
+  const tone = (f, dur, type = 'square', vol = 0.05, slide = 1) => {
+    const a = audio(); if (!a) return;
+    const t = a.currentTime, o = a.createOscillator(), g = a.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, t);
+    if (slide !== 1) o.frequency.exponentialRampToValueAtTime(f * slide, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(a.destination); o.start(t); o.stop(t + dur + 0.02);
+  };
+
+  // ---- helpers ----
+  const rr = (x, y, w, h, r) => {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  };
+  const burst = (x, y, c, n) => {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = 60 + Math.random() * 180;
+      S.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 40, life: 0, max: 0.5 + Math.random() * 0.4, c });
+    }
+  };
+  const addScore = (pts, x, y, c = '#ffd93d') => {
+    S.score += pts;
+    S.pops.push({ text: '+' + pts, x, y, life: 0, c });
+  };
+  const mult = () => 1 + Math.min(3, Math.floor(S.streak / 3));
+
+  // ---- gates ----
+  const pickWord = () => {
+    const lens = S.t < 20 ? [3, 3, 4] : S.t < 50 ? [4, 4, 5] : [5, 5, 6];
+    const used = new Set(S.gates.filter(g => !g.passed).map(g => g.word[0]));
+    for (let i = 0; i < 40; i++) {
+      const list = WORDS[lens[Math.floor(Math.random() * lens.length)]];
+      const w = list[Math.floor(Math.random() * list.length)];
+      if (!used.has(w[0])) return w;
+    }
+    return null;
+  };
+
+  const complete = (g) => {
+    g.done = true;
+    S.streak++;
+    const bonus = S.boost >= 50 ? 2 : 1;
+    if (bonus === 2) S.boost -= 50;
+    const pts = (8 + 3 * g.word.length) * mult() * bonus;
+    addScore(pts, LANES[g.lane], CAR_Y - 46, bonus === 2 ? '#b6ff5c' : '#ffd93d');
+    burst(LANES[g.lane], g.y, '#b6ff5c', 22);
+    tone(660, 0.12, 'triangle', 0.07, 1.6);
+  };
+
+  const miss = () => {
+    S.boost = Math.max(0, S.boost - 25);
+    if (S.sel) { S.sel.progress = 0; S.sel = null; }
+    S.streak = 0;
+    S.shake = Math.max(S.shake, 3);
+    tone(90, 0.14, 'sawtooth', 0.05);
+  };
+
+  const key = (raw) => {
+    if (S.phase !== 'playing') return;
+    const ch = String(raw).toUpperCase();
+    if (S.sel) {
+      const g = S.sel;
+      if (ch === g.word[g.progress]) {
+        g.progress++;
+        S.boost = Math.min(100, S.boost + 8);
+        tone(480 + g.progress * 70, 0.08, 'triangle', 0.06);
+        if (g.progress === g.word.length) { S.sel = null; complete(g); }
+      } else miss();
+    } else {
+      const g = S.gates.find(x => !x.passed && !x.done && x.word[0] === ch);
+      if (g) {
+        S.sel = g; g.progress = 1;
+        S.boost = Math.min(100, S.boost + 8);
+        tone(480 + 70, 0.08, 'triangle', 0.06);
+      } else miss();
+    }
+  };
+
+  const crash = () => {
+    S.lives -= 1; S.streak = 0; S.boost = 0;
+    S.shake = 14; S.flash = 0.45;
+    burst(S.carX, CAR_Y, '#ff3b1f', 28);
+    tone(140, 0.3, 'sawtooth', 0.08, 0.4);
+    if (S.lives <= 0) finish();
+  };
+
+  // ---- phases ----
+  const publish = () => {
+    window.__game = {
+      phase: S.phase, score: S.score, best: S.best, lives: S.lives,
+      lane: S.lane, boost: Math.round(S.boost), streak: S.streak,
+      gates: S.gates.filter(g => !g.passed).map(g => ({
+        word: g.word, lane: g.lane, y: Math.round(g.y), progress: g.progress, done: g.done,
+      })),
+    };
+  };
+
+  const finish = () => {
+    if (S.phase !== 'playing') return;
+    S.phase = 'over'; S.boost = 0; S.sel = null;
+    const isNew = S.score > 0 && S.score > S.best;
+    if (S.score > S.best) S.best = S.score;
+    try { localStorage.setItem(BEST_KEY, String(S.best)); } catch (e) {}
+    tone(220, 0.6, 'sawtooth', 0.06, 0.25);
+    publish();
+    onPhase('over', { score: S.score, best: S.best, isNew });
+  };
+
+  const start = () => {
+    audio();
+    Object.assign(S, {
+      phase: 'playing', t: 0, score: 0, lives: LIVES, boost: 0, streak: 0,
+      lane: 1, carX: LANES[1], gates: [], sel: null, nextSpawn: 1, lastLane: -1,
+      parts: [], pops: [], shake: 0, flash: 0,
+    });
+    publish();
+    onPhase('playing');
+  };
+
+  // ---- simulation ----
+  const step = (dt) => {
+    S.shake = Math.max(0, S.shake - dt * 40);
+    S.flash = Math.max(0, S.flash - dt * 2.5);
+    for (const p of S.parts) {
+      p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt;
+    }
+    S.parts = S.parts.filter(p => p.life < p.max);
+    for (const p of S.pops) p.life += dt;
+    S.pops = S.pops.filter(p => p.life < 0.9);
+    if (S.phase !== 'playing') return;
+
+    S.t += dt;
+    S.boost = Math.max(0, S.boost - 3 * dt);
+    const speed = 130 + Math.min(S.t, 90) * 1.6;
+    S.scroll += speed * dt;
+
+    if (S.t >= S.nextSpawn) {
+      const word = pickWord();
+      if (word) {
+        let lane;
+        do { lane = Math.floor(Math.random() * 3); } while (lane === S.lastLane);
+        S.gates.push({ word, lane, y: -30, progress: 0, done: false, passed: false });
+        S.lastLane = lane;
+        S.nextSpawn = S.t + Math.max(0.95, 1.8 - S.t * 0.012);
+      } else S.nextSpawn = S.t + 0.25;
+    }
+    for (const g of S.gates) g.y += speed * dt;
+
+    // The car steers to the nearest completed gate that has not passed yet.
+    let steer = null;
+    for (const g of S.gates) if (!g.passed && g.done && (!steer || g.y > steer.y)) steer = g;
+    if (steer) S.lane = steer.lane;
+    S.carX += (LANES[S.lane] - S.carX) * Math.min(1, dt * 12);
+
+    for (const g of S.gates) {
+      if (g.passed || g.y < CAR_Y) continue;
+      g.passed = true;
+      if (S.sel === g) S.sel = null;
+      if (S.lane === g.lane) {
+        if (!g.done) addScore(3, LANES[g.lane], CAR_Y - 46, '#ffb020');
+      } else {
+        crash();
+      }
+      if (S.phase !== 'playing') return;
+    }
+    S.gates = S.gates.filter(g => g.y < ROAD_BOT + 60);
+  };
+
+  // ---- rendering ----
+  const drawGate = (g) => {
+    const cx = LANES[g.lane], y = g.y;
+    const near = Math.max(0, Math.min(1, (y - 180) / (CAR_Y - 180)));
+    // Rock walls fill every other lane of the row.
+    for (let l = 0; l < 3; l++) {
+      if (l === g.lane) continue;
+      const x = LANES[l] - 40;
+      ctx.fillStyle = '#2a0d0b';
+      rr(x, y - 16, 80, 32, 5); ctx.fill();
+      ctx.fillStyle = '#ff4a1a';
+      ctx.fillRect(x + 6, y - 16, 68, 3);
+      ctx.strokeStyle = 'rgba(255,74,26,0.35)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x + 18, y - 4); ctx.lineTo(x + 30, y + 6); ctx.lineTo(x + 26, y + 13); ctx.stroke();
+    }
+    // Gate sign in the open lane.
+    const col = g.done ? '#b6ff5c' : '#ffb020';
+    ctx.save();
+    if (!g.done) { ctx.shadowColor = col; ctx.shadowBlur = 4 + 14 * near; }
+    ctx.fillStyle = g.done ? 'rgba(182,255,92,0.16)' : 'rgba(255,176,32,0.18)';
+    ctx.strokeStyle = col; ctx.lineWidth = S.sel === g ? 3.5 : 2.5;
+    rr(cx - 40, y - 16, 80, 32, 7); ctx.fill(); ctx.stroke();
+    ctx.restore();
+    // Word, with typed letters lit.
+    ctx.font = '800 15px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    let x = cx - ctx.measureText(g.word).width / 2;
+    for (let i = 0; i < g.word.length; i++) {
+      const ch = g.word[i];
+      ctx.fillStyle = (g.done || i < g.progress) ? '#b6ff5c' : '#fff6e0';
+      ctx.fillText(ch, x, y + 1);
+      x += ctx.measureText(ch).width;
+    }
+  };
+
+  const drawCar = () => {
+    const x = S.carX, y = CAR_Y;
+    if (S.phase === 'playing') {
+      const f = 8 + Math.random() * 7;
+      ctx.fillStyle = 'rgba(255,150,40,0.75)';
+      ctx.beginPath(); ctx.moveTo(x - 7, y + 26); ctx.lineTo(x, y + 26 + f); ctx.lineTo(x + 7, y + 26); ctx.fill();
+    }
+    ctx.save();
+    ctx.shadowColor = '#7dfcff'; ctx.shadowBlur = 16;
+    ctx.fillStyle = '#7dfcff';
+    rr(x - 16, y - 26, 32, 52, 9); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#0a1a2a';
+    rr(x - 11, y - 16, 22, 16, 4); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(x - 13, y - 27, 6, 3); ctx.fillRect(x + 7, y - 27, 6, 3);
+  };
+
+  const draw = () => {
+    const sx = S.shake ? (Math.random() - 0.5) * S.shake : 0;
+    const sy = S.shake ? (Math.random() - 0.5) * S.shake : 0;
+    ctx.save();
+    ctx.translate(sx, sy);
+
+    // Background: dark basalt with a lava glow at the bottom.
+    const bg = ctx.createLinearGradient(0, 0, 0, ROAD_BOT);
+    bg.addColorStop(0, '#0a0208'); bg.addColorStop(1, '#2a0b05');
+    ctx.fillStyle = bg; ctx.fillRect(-20, -20, W + 40, H + 40);
+    const glow = ctx.createRadialGradient(W / 2, ROAD_BOT + 30, 10, W / 2, ROAD_BOT + 30, 230);
+    glow.addColorStop(0, 'rgba(255,120,30,0.55)'); glow.addColorStop(1, 'rgba(255,60,0,0)');
+    ctx.fillStyle = glow; ctx.fillRect(-20, ROAD_BOT - 120, W + 40, 200);
+
+    // Road and lane lines.
+    ctx.fillStyle = '#1a0907';
+    ctx.fillRect(ROAD_L, 0, ROAD_R - ROAD_L, ROAD_BOT);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,140,40,0.28)'; ctx.lineWidth = 2;
+    ctx.setLineDash([16, 22]); ctx.lineDashOffset = S.scroll % 38;
+    ctx.beginPath();
+    ctx.moveTo(145, 0); ctx.lineTo(145, ROAD_BOT);
+    ctx.moveTo(231, 0); ctx.lineTo(231, ROAD_BOT);
+    ctx.stroke();
+    ctx.restore();
+    for (const x of [ROAD_L, ROAD_R]) {
+      ctx.strokeStyle = 'rgba(255,122,26,0.3)'; ctx.lineWidth = 9;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ROAD_BOT); ctx.stroke();
+      ctx.strokeStyle = '#ff8a2a'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, ROAD_BOT); ctx.stroke();
+    }
+
+    // Rows: gates and their rock walls. Passed rows keep scrolling out.
+    for (const g of S.gates) if (g.y > -40 && g.y < ROAD_BOT + 40) drawGate(g);
+    drawCar();
+
+    // Particles and score pops (additive).
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of S.parts) {
+      ctx.globalAlpha = 1 - p.life / p.max;
+      ctx.fillStyle = p.c;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.font = '800 18px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    for (const p of S.pops) {
+      ctx.globalAlpha = Math.max(0, 1 - p.life / 0.9);
+      ctx.fillStyle = p.c;
+      ctx.fillText(p.text, p.x, p.y - p.life * 50);
+    }
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+
+    // HUD.
+    ctx.fillStyle = 'rgba(5,2,6,0.55)';
+    ctx.fillRect(0, 0, W, 74);
+    ctx.fillStyle = '#ffb08a'; ctx.font = '700 11px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('SCORE', 14, 14);
+    ctx.fillStyle = '#ffd93d'; ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(String(S.score), 14, 40);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffb08a'; ctx.font = '700 11px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('BEST', W - 14, 14);
+    ctx.fillStyle = '#fff1e0'; ctx.font = '800 24px "Segoe UI", Arial, sans-serif';
+    ctx.fillText(String(Math.max(S.best, S.score)), W - 14, 40);
+    ctx.textAlign = 'left';
+    for (let i = 0; i < LIVES; i++) {
+      ctx.fillStyle = i < S.lives ? '#ff3ea5' : 'rgba(255,62,165,0.18)';
+      ctx.beginPath(); ctx.arc(W / 2 - 18 + i * 18, 33, 6.5, 0, Math.PI * 2); ctx.fill();
+    }
+    // Boost bar: typing charges it; 50+ doubles the next gate.
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    rr(14, 56, W - 28, 7, 3.5); ctx.fill();
+    const bw = (W - 28) * S.boost / 100;
+    if (bw > 0) {
+      const bg2 = ctx.createLinearGradient(14, 0, 14 + bw, 0);
+      bg2.addColorStop(0, '#ff6a1a'); bg2.addColorStop(1, '#ffe066');
+      ctx.fillStyle = bg2; rr(14, 56, bw, 7, 3.5); ctx.fill();
+    }
+    if (S.boost >= 50) {
+      ctx.fillStyle = '#ffe066'; ctx.font = '800 11px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'right'; ctx.fillText('x2 READY', W - 14, 72); ctx.textAlign = 'left';
+    }
+    if (S.streak >= 3 && S.phase === 'playing') {
+      ctx.fillStyle = '#ff8a2a'; ctx.font = '800 14px "Segoe UI", Arial, sans-serif';
+      ctx.textAlign = 'center'; ctx.fillText('COMBO x' + mult(), W / 2, 90); ctx.textAlign = 'left';
+    }
+
+    ctx.restore();
+    if (S.flash > 0) {
+      ctx.fillStyle = `rgba(255,40,20,${S.flash * 0.5})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  };
+
+  const frame = (now) => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    step(dt);
+    draw();
+    publish();
+    raf = requestAnimationFrame(frame);
+  };
+  publish();
+  raf = requestAnimationFrame(frame);
+
+  return {
+    start, key,
+    phase: () => S.phase,
+    destroy: () => cancelAnimationFrame(raf),
+  };
+}
+
+function App() {
+  const canvasRef = useRef(null);
+  const engineRef = useRef(null);
+  const [phase, setPhase] = useState('menu');
+  const [result, setResult] = useState({ score: 0, best: 0, isNew: false });
+
+  useEffect(() => {
+    const eng = createEngine(canvasRef.current, (p, r) => {
+      setPhase(p);
+      if (r) setResult(r);
+    });
+    engineRef.current = eng;
+    const onKey = (e) => {
+      if (e.key.length === 1 && /[a-z]/i.test(e.key)) eng.key(e.key);
+      else if (e.key === 'Enter' && eng.phase() !== 'playing') eng.start();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); eng.destroy(); };
+  }, []);
+
+  const start = () => engineRef.current && engineRef.current.start();
+  const press = (k) => engineRef.current && engineRef.current.key(k);
+
+  return (
+    <div className="stage" data-phase={phase}>
+      <canvas ref={canvasRef} />
+      <div className="keys">
+        {ALPHA.map(k => (
+          <button
+            key={k}
+            className="key"
+            data-testid={'key-' + k}
+            onPointerDown={(e) => { e.preventDefault(); press(k); }}
+          >{k}</button>
+        ))}
+      </div>
+      {phase === 'menu' && (
+        <div className="overlay">
+          <div className="title">MAGMA LANES</div>
+          <div className="tag">Type the word on a gate to steer into its lane. Hit the wrong lane and you crash.</div>
+          <div className="sub">Wrong keys burn boost. Three crashes end the run.</div>
+          <button data-testid="start-btn" onClick={start}>START</button>
+        </div>
+      )}
+      {phase === 'over' && (
+        <div className="overlay">
+          <div className="title">RUN OVER</div>
+          <div className="stat">Score<b>{result.score}</b></div>
+          <div className="stat">Best<b>{result.best}</b></div>
+          {result.isNew && <div className="new">NEW BEST!</div>}
+          <button data-testid="start-btn" onClick={start}>RESTART</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
