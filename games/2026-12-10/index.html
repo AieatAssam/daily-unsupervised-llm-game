@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Inkline Bridge</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05020d; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  #root { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  .stage {
+    position: relative; overflow: hidden;
+    width: min(100vw, calc(100vh * 375 / 667));
+    aspect-ratio: 375 / 667;
+    background: #05020d; touch-action: none;
+  }
+  canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: block; touch-action: none; cursor: crosshair;
+  }
+  .overlay {
+    position: absolute; inset: 0; z-index: 2;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 24px; text-align: center; color: #e9fbff;
+    background: rgba(5, 2, 13, 0.78);
+  }
+  .title {
+    font-size: 42px; font-weight: 900; letter-spacing: 3px; color: #7ff7ff;
+    text-shadow: 0 0 14px #00e5ff, 0 0 34px #00e5ff88;
+  }
+  .tag { font-size: 17px; line-height: 1.45; max-width: 300px; }
+  .sub { font-size: 13px; line-height: 1.45; max-width: 290px; opacity: 0.7; }
+  .stat { font-size: 15px; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85; }
+  .stat b { display: block; font-size: 30px; color: #ffd93d; opacity: 1; }
+  .new { color: #b6ff5c; font-weight: 800; letter-spacing: 2px; text-shadow: 0 0 10px #b6ff5c; }
+  button[data-testid="start-btn"] {
+    min-width: 200px; min-height: 52px; border: 0; border-radius: 26px;
+    font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #12061f;
+    background: linear-gradient(90deg, #7ff7ff, #c25bff);
+    box-shadow: 0 0 18px #00e5ff88; cursor: pointer; touch-action: manipulation;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Test contract: window.__game is kept live by publish() on every frame.
+window.__game = { phase: 'menu', score: 0 };
+
+const BEST_KEY = 'arcade.2026-12-10.best';
+const W = 375, H = 667, TAU = Math.PI * 2;
+const WALK_X = 96;               // runner stands at a fixed screen x; the world scrolls
+const INK_MAX = 260;
+const LEVELS = [430, 480, 530];  // ground heights a bridge can climb or drop to
+
+// All engine state lives here (not in React) so the loop never re-renders.
+const S = {
+  phase: 'menu', t: 0, dist: 0, speed: 60, score: 0, lives: 3, ink: INK_MAX,
+  combo: 0, best: 0, newBest: false, gaps: [], puddles: [], stroke: null,
+  stun: 0, shake: 0, flash: 0, walkY: 480, run: 0, gid: 0, pops: [], parts: [],
+};
+let CANVAS = null, CTX = null, DPR = 1, actx = null;
+let NOTIFY = () => {};
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const scrX = wx => wx - S.dist + WALK_X;   // world x -> logical screen x
+const readBest = () => { try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; } };
+
+// ---------- world ----------
+// A gap is a void between x0 and x1. Ground on its left is at yL, on its right at yR.
+// A bridge is the player's ink stroke, stored in world x so it scrolls with the world.
+function makeGap(prev) {
+  const x0 = prev.x1 + rnd(150, 250);
+  const width = (60 + Math.min(S.t, 90) * 1.0) * rnd(0.9, 1.1);
+  let yR = prev.yR;
+  if (S.t > 10 && Math.random() < 0.4) {
+    const opts = LEVELS.filter(v => v !== prev.yR);
+    yR = opts[Math.floor(Math.random() * opts.length)];
+  }
+  if (Math.random() < 0.5) S.puddles.push({ x: rnd(prev.x1 + 40, x0 - 40), got: false });
+  return { id: ++S.gid, x0, x1: x0 + width, yL: prev.yR, yR, bridge: null, cleared: false, len: 0 };
+}
+
+function resetState() {
+  Object.assign(S, {
+    t: 0, dist: 0, speed: 60, score: 0, lives: 3, ink: INK_MAX, combo: 0, newBest: false,
+    stun: 0, shake: 0, flash: 0, stroke: null, pops: [], parts: [], puddles: [],
+    walkY: 480, run: 0,
+  });
+  S.gaps = [{ id: ++S.gid, x0: 380, x1: 490, yL: 480, yR: 480, bridge: null, cleared: false, len: 0 }];
+  extendGaps();
+}
+
+function extendGaps() {
+  while (S.gaps[S.gaps.length - 1].x1 < S.dist + 1100) S.gaps.push(makeGap(S.gaps[S.gaps.length - 1]));
+}
+
+function prune() {
+  const cut = S.dist - 400;
+  S.gaps = S.gaps.filter(g => g.x1 > cut);
+  S.puddles = S.puddles.filter(p => p.x > cut);
+}
+
+function bridgeY(pts, x) {
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    if (x <= b.x) {
+      const dx = b.x - a.x;
+      return dx < 1e-6 ? b.y : a.y + (b.y - a.y) * (x - a.x) / dx;
+    }
+  }
+  return pts[pts.length - 1].y;
+}
+
+// Ground height under world x, or null over an open void.
+function surfaceAt(x) {
+  for (const g of S.gaps) {
+    if (g.bridge && x >= g.bridge[0].x && x <= g.bridge[g.bridge.length - 1].x) return bridgeY(g.bridge, x);
+    if (x < g.x0) return g.yL;
+    if (x <= g.x1) return null;
+  }
+  return S.gaps[S.gaps.length - 1].yR;
+}
+
+const targetGap = () => S.gaps.find(g => !g.cleared && !g.bridge && g.x1 > S.dist - 10) || null;
+
+// A stroke is a bridge if it lands on the left ledge, lands on the right ledge,
+// and has no holes between. Points are world-space, so the check is camera-free.
+function validate(g, pts) {
+  const sorted = pts.slice().sort((a, b) => a.x - b.x);
+  const inr = sorted.filter(p => p.x >= g.x0 - 30 && p.x <= g.x1 + 30);
+  if (inr.length < 2) return null;
+  const okL = inr.some(p => p.x >= g.x0 - 30 && p.x <= g.x0 + 12 && Math.abs(p.y - g.yL) <= 20);
+  const okR = inr.some(p => p.x >= g.x1 - 12 && p.x <= g.x1 + 30 && Math.abs(p.y - g.yR) <= 20);
+  if (!okL || !okR) return null;
+  for (let i = 1; i < inr.length; i++) if (inr[i].x - inr[i - 1].x > 30) return null;
+  return inr;
+}
+
+// ---------- game events ----------
+function clearGap(g) {
+  g.cleared = true;
+  const minLen = Math.hypot(g.x1 - g.x0, g.yR - g.yL);
+  const tight = g.len <= minLen * 1.12 + 8;   // near-straight lines are the skill ceiling
+  let pts;
+  if (tight) {
+    S.combo += 1;
+    pts = 30 + 15 * Math.min(S.combo, 6);
+    popText(`TIGHT +${pts}`, WALK_X + 24, S.walkY - 52, '#b6ff5c');
+  } else {
+    S.combo = 0;
+    pts = 30;
+    popText(`LOOSE +${pts}`, WALK_X + 24, S.walkY - 52, '#ffd93d');
+  }
+  S.score += pts;
+  burst(WALK_X + 12, S.walkY - 6, tight ? '#b6ff5c' : '#7ff7ff', 18, 150);
+  sfx(tight ? 'tight' : 'land');
+}
+
+function crash(g) {
+  S.lives -= 1; S.combo = 0; S.shake = 0.35; S.flash = 1;
+  sfx('crash');
+  burst(WALK_X, S.walkY - 14, '#ff4fd8', 34, 240);
+  popText('CRASH', WALK_X + 20, S.walkY - 50, '#ff4fd8');
+  if (S.lives <= 0) { endRun(); return; }
+  S.dist = g.x0 - 170;   // rewind so the same gap can be drawn again
+  S.stun = 1.1;
+  S.stroke = null;
+}
+
+function endRun() {
+  S.phase = 'over';
+  const score = Math.floor(S.score);
+  const prev = readBest();
+  const best = Math.max(prev, score);
+  try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {}
+  S.best = best;
+  S.newBest = score > prev && score > 0;
+  NOTIFY('over', { score, best, isNew: S.newBest });
+}
+
+function popText(text, x, y, color) { S.pops.push({ text, x, y, color, life: 1.1, max: 1.1 }); }
+
+function burst(sx, sy, color, n, spd) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * TAU, v = spd * rnd(0.3, 1);
+    S.parts.push({ x: sx, y: sy, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, life: 0.6, max: 0.6, color, size: rnd(1.5, 3.5) });
+  }
+}
+
+function stepFx(dt) {
+  for (const p of S.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.life -= dt; }
+  S.parts = S.parts.filter(p => p.life > 0);
+  for (const p of S.pops) { p.y -= 36 * dt; p.life -= dt; }
+  S.pops = S.pops.filter(p => p.life > 0);
+}
+
+function update(dt) {
+  S.shake = Math.max(0, S.shake - dt);
+  S.flash = Math.max(0, S.flash - dt * 2.5);
+  stepFx(dt);
+  if (S.phase !== 'playing') return;
+
+  S.t += dt;
+  S.speed = 60 + Math.min(S.t, 90) * 1.0;
+  if (S.stun > 0) {
+    S.stun -= dt;
+  } else {
+    const move = S.speed * dt;
+    S.dist += move;
+    S.run += move;
+    S.score += move / 25;
+    S.ink = Math.min(INK_MAX, S.ink + move * 0.32);
+    for (const p of S.puddles) {
+      if (!p.got && Math.abs(p.x - S.dist) < 16) {
+        p.got = true;
+        S.ink = Math.min(INK_MAX, S.ink + 30);
+        burst(WALK_X, S.walkY - 4, '#7ff7ff', 8, 90);
+        sfx('puddle');
+      }
+    }
+    for (const g of S.gaps) {
+      if (g.cleared) continue;
+      if (g.bridge) {
+        if (S.dist >= g.x1) clearGap(g);
+      } else if (S.dist >= g.x0 + 4) {
+        crash(g);
+        break;
+      }
+    }
+  }
+  if (S.phase !== 'playing') return;
+  const sy = surfaceAt(S.dist);
+  if (sy !== null) S.walkY += (sy - S.walkY) * Math.min(1, dt * 16);
+  extendGaps();
+  prune();
+}
+
+// ---------- input (pointer events; mouse, touch and pen share this path) ----------
+function toLogical(e) {
+  const r = CANVAS.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+}
+
+function onDown(e) {
+  if (S.phase !== 'playing') return;
+  e.preventDefault();
+  ensureAudio();
+  const p = toLogical(e);
+  if (p.x < WALK_X + 20 || p.y < 110) return;
+  if (S.ink < 1) { popText('OUT OF INK', p.x - 40, p.y, '#ff4fd8'); return; }
+  S.stroke = { pts: [{ x: p.x - WALK_X + S.dist, y: p.y }], len: 0, last: p };
+  CANVAS.setPointerCapture(e.pointerId);
+}
+
+function onMove(e) {
+  const st = S.stroke;
+  if (!st) return;
+  const p = toLogical(e);
+  const dx = p.x - st.last.x, dy = p.y - st.last.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 3) return;
+  if (S.ink < d) { finishStroke(); return; }   // ink ran out mid-line
+  S.ink -= d;
+  st.len += d;
+  st.last = p;
+  st.pts.push({ x: p.x - WALK_X + S.dist, y: p.y });
+  if (Math.random() < 0.6) S.parts.push({ x: p.x, y: p.y, vx: rnd(-20, 20), vy: rnd(-20, 20), life: 0.35, max: 0.35, color: '#7ff7ff', size: 2 });
+}
+
+function onUp() { if (S.stroke) finishStroke(); }
+
+function finishStroke() {
+  const st = S.stroke;
+  S.stroke = null;
+  if (!st || st.pts.length < 2) return;
+  const g = targetGap();
+  if (!g) return;
+  const br = validate(g, st.pts);
+  const gx = scrX((g.x0 + g.x1) / 2);
+  if (br) {
+    g.bridge = br;
+    g.len = st.len;
+    popText('BRIDGE', gx - 28, 150, '#7ff7ff');
+  } else {
+    popText('NO LANDING', gx - 44, 150, '#ff4fd8');
+  }
+}
+
+// ---------- audio (created on first input) ----------
+function ensureAudio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; } }
+  if (actx && actx.state === 'suspended') actx.resume();
+}
+function tone(f, dur, type, vol, to) {
+  if (!actx) return;
+  const t = actx.currentTime;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  o.connect(g); g.connect(actx.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function sfx(k) {
+  if (k === 'land') tone(660, 0.2, 'triangle', 0.16, 990);
+  else if (k === 'tight') tone(1320, 0.22, 'sine', 0.14, 1760);
+  else if (k === 'crash') tone(180, 0.5, 'sawtooth', 0.2, 40);
+  else if (k === 'puddle') tone(880, 0.1, 'sine', 0.12);
+  else if (k === 'bridge') tone(520, 0.12, 'triangle', 0.1, 780);
+}
+
+// ---------- rendering ----------
+function drawGround(c) {
+  const seg = (xa, xb, y) => {
+    const sa = scrX(xa), sb = scrX(xb);
+    if (sb < -12 || sa > W + 12) return;
+    const grad = c.createLinearGradient(0, y, 0, H);
+    grad.addColorStop(0, 'rgba(0,229,255,0.20)');
+    grad.addColorStop(0.2, '#0b0420');
+    grad.addColorStop(1, '#05020d');
+    c.fillStyle = grad;
+    c.fillRect(sa, y, sb - sa, H - y);
+    c.shadowColor = '#00e5ff'; c.shadowBlur = 12;
+    c.strokeStyle = '#7ff7ff'; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(sa, y); c.lineTo(sb, y); c.stroke();
+    c.shadowBlur = 0;
+  };
+  let startWorld = S.dist - 200, startY = S.gaps[0].yL;
+  for (const g of S.gaps) {
+    if (g.x0 > startWorld) seg(startWorld, g.x0, startY);
+    startWorld = g.x1; startY = g.yR;
+  }
+}
+
+function drawPolyline(c, pts, color, width, glow) {
+  if (pts.length < 2) return;
+  c.beginPath();
+  c.moveTo(scrX(pts[0].x), pts[0].y);
+  for (let i = 1; i < pts.length; i++) c.lineTo(scrX(pts[i].x), pts[i].y);
+  c.strokeStyle = color; c.lineWidth = width; c.lineCap = 'round'; c.lineJoin = 'round';
+  c.shadowColor = color; c.shadowBlur = glow;
+  c.stroke();
+  c.shadowBlur = 0;
+}
+
+function drawWalker(c) {
+  if (S.stun > 0 && Math.floor(S.stun * 12) % 2 === 0) return;   // blink while stunned
+  const moving = S.phase === 'playing' && S.stun <= 0;
+  const ph = moving ? S.run * 0.09 : 0;
+  c.save();
+  c.translate(WALK_X, S.walkY);
+  c.scale(1.25, 1.25);
+  c.shadowColor = '#ffb347'; c.shadowBlur = 14;
+  c.strokeStyle = '#ffb347'; c.lineWidth = 4; c.lineCap = 'round';
+  c.beginPath();
+  c.moveTo(0, -12); c.lineTo(Math.sin(ph) * 9, -1);
+  c.moveTo(0, -12); c.lineTo(-Math.sin(ph) * 9, -1);
+  c.moveTo(0, -12); c.lineTo(0, -22);
+  c.moveTo(0, -20); c.lineTo(Math.cos(ph) * 8, -14);
+  c.moveTo(0, -20); c.lineTo(-Math.cos(ph) * 8, -14);
+  c.stroke();
+  c.fillStyle = '#ffe2b0';
+  c.beginPath(); c.arc(1, -30, 6, 0, TAU); c.fill();
+  c.restore();
+}
+
+function drawHud(c) {
+  const band = c.createLinearGradient(0, 0, 0, 100);
+  band.addColorStop(0, 'rgba(5,2,13,0.9)'); band.addColorStop(1, 'rgba(5,2,13,0)');
+  c.fillStyle = band; c.fillRect(0, 0, W, 100);
+
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.fillStyle = 'rgba(233,251,255,0.6)'; c.font = '700 11px "Segoe UI", Arial';
+  c.fillText('SCORE', 16, 18);
+  c.fillStyle = '#e9fbff'; c.font = '800 32px "Segoe UI", Arial';
+  c.fillText(String(Math.floor(S.score)), 16, 48);
+
+  c.textAlign = 'right';
+  c.fillStyle = 'rgba(233,251,255,0.6)'; c.font = '700 11px "Segoe UI", Arial';
+  c.fillText('BEST ' + Math.max(S.best, Math.floor(S.score)), W - 16, 18);
+  for (let i = 0; i < 3; i++) {
+    c.beginPath();
+    c.arc(W - 22 - i * 20, 34, 6, 0, TAU);
+    if (i < S.lives) { c.fillStyle = '#ff4fd8'; c.fill(); }
+    else { c.strokeStyle = 'rgba(255,79,216,0.35)'; c.lineWidth = 2; c.stroke(); }
+  }
+
+  if (S.combo >= 2) {
+    c.textAlign = 'center';
+    c.fillStyle = '#b6ff5c'; c.font = '800 16px "Segoe UI", Arial';
+    c.shadowColor = '#b6ff5c'; c.shadowBlur = 10;
+    c.fillText(`TIGHT x${S.combo}`, W / 2, 48);
+    c.shadowBlur = 0;
+  }
+
+  c.textAlign = 'left';
+  c.fillStyle = 'rgba(233,251,255,0.6)'; c.font = '700 10px "Segoe UI", Arial';
+  c.fillText('INK', 16, 80);
+  const frac = S.ink / INK_MAX;
+  c.fillStyle = 'rgba(255,255,255,0.08)'; c.fillRect(16, 86, W - 32, 8);
+  const ig = c.createLinearGradient(16, 0, W - 16, 0);
+  ig.addColorStop(0, '#00e5ff'); ig.addColorStop(1, '#c25bff');
+  c.fillStyle = frac < 0.15 ? '#ff4fd8' : ig;
+  c.fillRect(16, 86, (W - 32) * frac, 8);
+}
+
+function render() {
+  const c = CTX;
+  c.save();
+  c.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (S.shake > 0) c.translate(rnd(-1, 1) * S.shake * 18, rnd(-1, 1) * S.shake * 18);
+
+  const bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#05020d'); bg.addColorStop(0.6, '#130828'); bg.addColorStop(1, '#1d0b2e');
+  c.fillStyle = bg; c.fillRect(-20, -20, W + 40, H + 40);
+
+  // parallax columns scroll with distance so the runner feels the speed
+  c.strokeStyle = 'rgba(127,247,255,0.06)'; c.lineWidth = 1;
+  const off = (S.dist * 0.5) % 40;
+  c.beginPath();
+  for (let x = -off; x < W; x += 40) { c.moveTo(x, 0); c.lineTo(x, H); }
+  c.stroke();
+
+  drawGround(c);
+
+  for (const g of S.gaps) {
+    if (g.bridge || g.cleared) continue;
+    const sx0 = scrX(g.x0), sx1 = scrX(g.x1);
+    if (sx1 < 0 || sx0 > W) continue;
+    // the pit: dark void with a warm glow rising from below
+    const top = Math.min(g.yL, g.yR);
+    c.fillStyle = 'rgba(255,79,216,0.12)';
+    c.fillRect(sx0, top, sx1 - sx0, H - top);
+    // landing rings show where a bridge must touch down
+    const pulse = 0.5 + 0.5 * Math.sin(S.t * 8);
+    c.strokeStyle = '#b6ff5c'; c.shadowColor = '#b6ff5c'; c.shadowBlur = 10; c.lineWidth = 2;
+    c.beginPath(); c.arc(sx0, g.yL, 6 + pulse * 3, 0, TAU); c.stroke();
+    c.beginPath(); c.arc(sx1, g.yR, 6 + pulse * 3, 0, TAU); c.stroke();
+    c.shadowBlur = 0;
+  }
+
+  for (const p of S.puddles) {
+    if (p.got) continue;
+    const y = surfaceAt(p.x);
+    const sx = scrX(p.x);
+    if (y === null || sx < -10 || sx > W + 10) continue;
+    c.fillStyle = '#7ff7ff'; c.shadowColor = '#7ff7ff'; c.shadowBlur = 10;
+    c.beginPath(); c.ellipse(sx, y - 3, 7, 3, 0, 0, TAU); c.fill();
+    c.shadowBlur = 0;
+  }
+
+  for (const g of S.gaps) if (g.bridge) drawPolyline(c, g.bridge, '#00e5ff', 4, 12);
+
+  if (S.stroke) {
+    const tg = targetGap();
+    const ok = !!(tg && validate(tg, S.stroke.pts));
+    drawPolyline(c, S.stroke.pts, ok ? '#b6ff5c' : '#ff4fd8', 4, 10);
+  }
+
+  drawWalker(c);
+
+  for (const p of S.parts) {
+    c.globalAlpha = Math.max(0, p.life / p.max);
+    c.fillStyle = p.color;
+    c.beginPath(); c.arc(p.x, p.y, p.size, 0, TAU); c.fill();
+  }
+  c.globalAlpha = 1;
+
+  for (const p of S.pops) {
+    c.globalAlpha = Math.max(0, Math.min(1, p.life / 0.4));
+    c.fillStyle = p.color; c.font = '800 16px "Segoe UI", Arial';
+    c.textAlign = 'left';
+    c.shadowColor = p.color; c.shadowBlur = 8;
+    c.fillText(p.text, p.x, p.y);
+    c.shadowBlur = 0;
+  }
+  c.globalAlpha = 1;
+
+  if (S.phase === 'playing' && S.t < 10) {
+    c.textAlign = 'center';
+    c.fillStyle = `rgba(233,251,255,${Math.min(0.85, 10 - S.t)})`;
+    c.font = '700 13px "Segoe UI", Arial';
+    c.fillText('DRAG A BRIDGE ONTO THE GREEN RINGS', W / 2, 640);
+  }
+
+  drawHud(c);
+
+  if (S.flash > 0) {
+    c.fillStyle = `rgba(255,79,216,${S.flash * 0.25})`;
+    c.fillRect(-20, -20, W + 40, H + 40);
+  }
+  c.restore();
+}
+
+// Read-only state for bots and tests. Page coordinates for anything on screen.
+function publish() {
+  const g = window.__game;
+  g.phase = S.phase;
+  g.score = Math.floor(S.score);
+  g.lives = S.lives;
+  g.ink = Math.round(S.ink);
+  g.speed = Math.round(S.speed);
+  if (CANVAS) {
+    const r = CANVAS.getBoundingClientRect();
+    const k = r.width / W, ky = r.height / H;
+    const P = (sx, sy) => ({ x: r.left + sx * k, y: r.top + sy * ky });
+    g.view = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, scale: k };
+    g.walker = P(WALK_X, S.walkY);
+    g.gaps = S.gaps
+      .filter(x => !x.cleared && x.x1 > S.dist - 40)
+      .map(x => {
+        const a = P(scrX(x.x0), x.yL), b = P(scrX(x.x1), x.yR);
+        return { x0: a.x, x1: b.x, yL: a.y, yR: b.y, bridged: !!x.bridge };
+      });
+  }
+}
+
+function startGame() {
+  ensureAudio();
+  resetState();
+  S.best = readBest();
+  S.phase = 'playing';
+  window.__game.phase = 'playing';
+  window.__game.score = 0;
+  NOTIFY('playing');
+}
+
+function App() {
+  const canvasRef = useRef(null);
+  const [phase, setPhase] = useState('menu');
+  const [result, setResult] = useState({ score: 0, best: 0, isNew: false });
+
+  useEffect(() => {
+    NOTIFY = (p, r) => { setPhase(p); if (r) setResult(r); };
+    const cv = canvasRef.current;
+    CANVAS = cv;
+    CTX = cv.getContext('2d');
+    DPR = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = W * DPR; cv.height = H * DPR;
+    S.best = readBest();
+    resetState();
+
+    cv.addEventListener('pointerdown', onDown);
+    cv.addEventListener('pointermove', onMove);
+    cv.addEventListener('pointerup', onUp);
+    cv.addEventListener('pointercancel', onUp);
+
+    let raf, last = performance.now();
+    const loop = now => {
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      update(dt);
+      render();
+      publish();
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(raf);
+      cv.removeEventListener('pointerdown', onDown);
+      cv.removeEventListener('pointermove', onMove);
+      cv.removeEventListener('pointerup', onUp);
+      cv.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
+
+  return (
+    <div className="stage">
+      <canvas ref={canvasRef} />
+      {phase !== 'playing' && (
+        <div className="overlay">
+          {phase === 'menu' ? (
+            <>
+              <div className="title">INKLINE</div>
+              <div className="tag">Drag a bridge across each gap before the runner gets there.</div>
+              <div className="sub">Straight, tight lines build combos. Ink is limited. Three falls end the run.</div>
+              <button data-testid="start-btn" onClick={startGame}>START</button>
+            </>
+          ) : (
+            <>
+              <div className="title">RUN OVER</div>
+              <div className="stat">Score<b>{result.score}</b></div>
+              <div className="stat">Best<b>{result.best}</b></div>
+              {result.isNew && <div className="new">NEW BEST</div>}
+              <button data-testid="start-btn" onClick={startGame}>PLAY AGAIN</button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
