@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Magma Vents</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #07051a; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  canvas { position: absolute; left: 0; top: 0; touch-action: none; display: block; }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+    background: radial-gradient(circle at 50% 45%, rgba(7,5,26,0.2), rgba(7,5,26,0.75));
+  }
+  .card {
+    pointer-events: auto;
+    width: min(320px, 86vw);
+    text-align: center;
+    color: #ffe9dc;
+    padding: 22px 18px 24px;
+    border-radius: 18px;
+    background: rgba(24,8,18,0.85);
+    border: 1px solid rgba(255,120,80,0.4);
+    box-shadow: 0 0 28px rgba(255,90,60,0.22), inset 0 0 22px rgba(255,216,79,0.08);
+  }
+  .title {
+    font-size: 32px; font-weight: 900; letter-spacing: 2px;
+    background: linear-gradient(90deg, #ff5a3c, #ffd84f, #b46bff, #ff5a3c);
+    background-size: 300% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: sheen 6s linear infinite;
+    margin-bottom: 10px;
+  }
+  @keyframes sheen { to { background-position: 300% 0; } }
+  .line { font-size: 16px; line-height: 1.4; margin-bottom: 10px; }
+  .line b { color: #ffd84f; }
+  .legend { font-size: 13px; line-height: 1.5; opacity: 0.75; margin-bottom: 14px; }
+  .stat { font-size: 17px; margin: 6px 0; opacity: 0.9; }
+  .stat b { color: #ffd84f; font-size: 22px; margin-left: 6px; }
+  .best-stat b { color: #7dff5a; }
+  button {
+    margin-top: 12px;
+    min-width: 180px; min-height: 52px; padding: 12px 30px;
+    font-size: 18px; font-weight: 800; letter-spacing: 1px;
+    color: #1d0814; background: #ffd84f; border: none; border-radius: 999px;
+    box-shadow: 0 0 18px rgba(255,216,79,0.6);
+    cursor: pointer; touch-action: manipulation;
+  }
+  button:active { transform: scale(0.97); }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useEffect, useRef, useState } = React;
+
+// ---- constants -----------------------------------------------------------
+const DATE = '2026-12-14';
+const BEST_KEY = `arcade.${DATE}.best`;
+const HUES = [
+  { name: 'ember',  hex: '#ff5a3c', rgb: [255, 90, 60],   shape: 'circle' },
+  { name: 'sulfur', hex: '#ffd84f', rgb: [255, 216, 79],  shape: 'triangle' },
+  { name: 'toxic',  hex: '#7dff5a', rgb: [125, 255, 90],  shape: 'diamond' },
+  { name: 'plasma', hex: '#b46bff', rgb: [180, 107, 255], shape: 'square' },
+];
+const N = 3;                 // grid is N x N vents
+const CELLS = N * N;
+const MAX_LIVES = 3;
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function loadBest() {
+  const v = Number(localStorage.getItem(BEST_KEY));
+  return Number.isFinite(v) ? v : 0;
+}
+
+function newRun() {
+  return {
+    t: 0, score: 0, lives: MAX_LIVES, chain: 0, lastHue: -1,
+    vents: new Array(CELLS).fill(null),   // { hue, ttl, life }
+    spawnIn: 1.0,
+  };
+}
+
+// ---- the game (one closure; React only renders the menu/over card) -------
+function App() {
+  const canvasRef = useRef(null);
+  const startRef = useRef(() => {});
+  const [ui, setUi] = useState({ phase: 'menu', score: 0, best: loadBest() });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    let W = 0, H = 0, dpr = 1, lay = null;
+    let best = loadBest();
+    let phase = 'menu';
+    let run = null;
+    let audio = null;
+    let shake = 0, clock = 0;
+    let raf = 0, last = performance.now();
+    const particles = [];
+    const pops = [];
+
+    // ---- layout -----------------------------------------------------------
+    function layout() {
+      W = window.innerWidth; H = window.innerHeight;
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      canvas.style.width = W + 'px';
+      canvas.style.height = H + 'px';
+      const size = Math.min(W - 40, H * 0.52, 430);
+      lay = { size, cell: size / N, gx: (W - size) / 2, gy: H * 0.5 - size / 2 + 30 };
+    }
+    const cx = i => lay.gx + ((i % N) + 0.5) * lay.cell;
+    const cy = i => lay.gy + (Math.floor(i / N) + 0.5) * lay.cell;
+    function cellAt(x, y) {
+      const c = Math.floor((x - lay.gx) / lay.cell);
+      const r = Math.floor((y - lay.gy) / lay.cell);
+      if (c < 0 || r < 0 || c >= N || r >= N) return -1;
+      return r * N + c;
+    }
+
+    // ---- audio (created on first user input) ------------------------------
+    function unlockAudio() {
+      if (!audio) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audio = new AC();
+      }
+      if (audio && audio.state === 'suspended') audio.resume();
+    }
+    function sfx(freq, dur, type, vol, slideTo) {
+      if (!audio) return;
+      const t = audio.currentTime;
+      const o = audio.createOscillator();
+      const g = audio.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, t);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); g.connect(audio.destination);
+      o.start(t); o.stop(t + dur + 0.05);
+    }
+
+    // ---- effects ----------------------------------------------------------
+    function burst(x, y, rgb, n, speed) {
+      for (let i = 0; i < n && particles.length < 240; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = speed * (0.35 + Math.random() * 0.65);
+        particles.push({
+          x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+          life: 0, max: 0.5 + Math.random() * 0.45, rgb, size: 2 + Math.random() * 3,
+        });
+      }
+    }
+    function pop(x, y, text, hex) { pops.push({ x, y, text, hex, life: 0 }); }
+
+    // ---- state contract ---------------------------------------------------
+    function sync() {
+      const r = run;
+      window.__game = {
+        phase,
+        score: r ? r.score : 0,
+        lives: r ? r.lives : MAX_LIVES,
+        chain: r ? r.chain : 0,
+        avoidHue: r && r.lastHue >= 0 ? HUES[r.lastHue].name : null,
+        best,
+        vents: r ? r.vents.map((v, i) => v && {
+          id: i,
+          x: cx(i), y: cy(i),
+          hue: HUES[v.hue].name, color: HUES[v.hue].hex,
+          ttl: v.ttl, life: v.life,
+        }).filter(Boolean) : [],
+      };
+    }
+    function setScreen(p) {
+      phase = p;
+      setUi({ phase: p, score: run ? run.score : 0, best });
+    }
+
+    // ---- run logic --------------------------------------------------------
+    function spawn(life) {
+      const free = [];
+      run.vents.forEach((v, i) => { if (!v) free.push(i); });
+      if (!free.length) return false;
+      const i = free[Math.floor(Math.random() * free.length)];
+      const others = HUES.map((_, k) => k).filter(k => k !== run.lastHue);
+      const pool = (Math.random() < 0.7 && others.length) ? others : HUES.map((_, k) => k);
+      const hue = pool[Math.floor(Math.random() * pool.length)];
+      run.vents[i] = { hue, ttl: life, life };
+      return true;
+    }
+
+    function erupt(i) {
+      const x = cx(i), y = cy(i);
+      run.vents[i] = null;
+      run.lives--;
+      run.chain = 0;
+      shake = 0.8;
+      burst(x, y, [255, 70, 40], 30, 260);
+      pop(x, y, 'ERUPTED', '#ff5a3c');
+      sfx(110, 0.6, 'sawtooth', 0.16, 35);
+      if (run.lives <= 0) gameOver();
+    }
+
+    function gameOver() {
+      if (run.score > best) {
+        best = run.score;
+        localStorage.setItem(BEST_KEY, String(best));
+      }
+      setScreen('over');
+      sync();
+    }
+
+    function start() {
+      unlockAudio();
+      run = newRun();
+      particles.length = 0;
+      pops.length = 0;
+      setScreen('playing');
+      sync();
+    }
+    startRef.current = start;
+
+    function onDown(e) {
+      if (phase !== 'playing' || !run) return;
+      unlockAudio();
+      const rect = canvas.getBoundingClientRect();
+      const i = cellAt(e.clientX - rect.left, e.clientY - rect.top);
+      if (i < 0) return;
+      const v = run.vents[i];
+      if (!v) return;
+      const x = cx(i), y = cy(i);
+      if (v.hue === run.lastHue) {
+        // repeated colour: chain breaks, vent is spent, no life lost
+        run.vents[i] = null;
+        run.chain = 0;
+        shake = Math.max(shake, 0.25);
+        burst(x, y, [200, 200, 230], 14, 140);
+        pop(x, y, 'REPEAT', '#cfd6ff');
+        sfx(150, 0.22, 'square', 0.12, 95);
+      } else {
+        const fresh = v.ttl / v.life > 0.5;
+        run.chain++;
+        const mult = Math.min(4, 1 + Math.floor((run.chain - 1) / 3));
+        const pts = 10 * mult * (fresh ? 2 : 1);
+        run.score += pts;
+        run.lastHue = v.hue;
+        run.vents[i] = null;
+        const H_ = HUES[v.hue];
+        burst(x, y, H_.rgb, 24, 240);
+        pop(x, y, (fresh ? 'FRESH +' : '+') + pts, H_.hex);
+        sfx(300 + Math.min(run.chain, 12) * 38, 0.18, 'triangle', 0.14);
+      }
+      sync();
+    }
+
+    function update(dt) {
+      clock += dt;
+      shake = Math.max(0, shake - dt * 2.5);
+      for (const p of particles) {
+        p.life += dt;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        p.vx *= 0.96; p.vy = p.vy * 0.96 + 40 * dt;
+      }
+      for (let k = particles.length - 1; k >= 0; k--) if (particles[k].life > particles[k].max) particles.splice(k, 1);
+      for (const p of pops) p.life += dt;
+      for (let k = pops.length - 1; k >= 0; k--) if (pops[k].life > 0.9) pops.splice(k, 1);
+
+      if (phase !== 'playing' || !run) return;
+      run.t += dt;
+      const life = lerp(3.0, 1.05, clamp(run.t / 50, 0, 1));   // vent lifetime ramps down
+      const gap = lerp(1.05, 0.42, clamp(run.t / 60, 0, 1));   // spawn spacing ramps down
+      run.spawnIn -= dt;
+      if (run.spawnIn <= 0) {
+        run.spawnIn = spawn(life) ? gap * (0.85 + Math.random() * 0.3) : 0.15;
+      }
+      for (let i = 0; i < CELLS; i++) {
+        const v = run.vents[i];
+        if (!v) continue;
+        v.ttl -= dt;
+        if (v.ttl <= 0) { erupt(i); if (phase !== 'playing') break; }
+      }
+    }
+
+    // ---- drawing ----------------------------------------------------------
+    function shapePath(shape, x, y, s) {
+      ctx.beginPath();
+      if (shape === 'circle') ctx.arc(x, y, s, 0, Math.PI * 2);
+      else if (shape === 'triangle') {
+        ctx.moveTo(x, y - s); ctx.lineTo(x + s * 0.9, y + s * 0.7); ctx.lineTo(x - s * 0.9, y + s * 0.7); ctx.closePath();
+      } else if (shape === 'diamond') {
+        ctx.moveTo(x, y - s * 1.1); ctx.lineTo(x + s, y); ctx.lineTo(x, y + s * 1.1); ctx.lineTo(x - s, y); ctx.closePath();
+      } else {
+        ctx.rect(x - s * 0.85, y - s * 0.85, s * 1.7, s * 1.7);
+      }
+    }
+
+    function drawVent(i, v) {
+      const hue = HUES[v.hue];
+      const x = cx(i), y = cy(i);
+      const R = lay.cell * 0.27;
+      const frac = clamp(v.ttl / v.life, 0, 1);
+      const urgent = v.ttl < 1.0;
+      const flick = urgent ? (Math.sin(clock * 26) > 0 ? 1 : 0.35) : 1;
+      const pulse = 1 + 0.05 * Math.sin(clock * 6 + i);
+
+      // halo (additive)
+      ctx.globalCompositeOperation = 'lighter';
+      const halo = ctx.createRadialGradient(x, y, R * 0.2, x, y, R * 2.2);
+      halo.addColorStop(0, `rgba(${hue.rgb.join(',')},${0.5 * flick})`);
+      halo.addColorStop(1, `rgba(${hue.rgb.join(',')},0)`);
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(x, y, R * 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.globalCompositeOperation = 'source-over';
+
+      // crater body
+      ctx.fillStyle = '#0c0717';
+      ctx.beginPath(); ctx.arc(x, y, R * pulse, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = hue.hex;
+      ctx.lineWidth = 4;
+      ctx.globalAlpha = flick;
+      ctx.stroke();
+      shapePath(hue.shape, x, y, R * 0.45 * pulse);
+      ctx.fillStyle = hue.hex;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // timer ring: track + remaining time
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+      ctx.beginPath(); ctx.arc(x, y, R * 1.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = urgent ? '#ff3355' : '#ffe9dc';
+      ctx.beginPath(); ctx.arc(x, y, R * 1.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac); ctx.stroke();
+    }
+
+    function drawEmpty(i) {
+      const x = cx(i), y = cy(i);
+      const R = lay.cell * 0.27;
+      ctx.fillStyle = '#120a1f';
+      ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,120,80,0.2)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    function drawHud() {
+      const r = run;
+      const score = r ? r.score : 0;
+      const lives = r ? r.lives : MAX_LIVES;
+      const chain = r ? r.chain : 0;
+      const mult = Math.min(4, 1 + Math.floor(Math.max(0, chain - 1) / 3));
+
+      ctx.textBaseline = 'alphabetic';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#ffb49c';
+      ctx.font = '700 12px Arial, sans-serif';
+      ctx.fillText('SCORE', 20, 30);
+      ctx.fillStyle = '#fff4ea';
+      ctx.font = '900 34px Arial, sans-serif';
+      ctx.fillText(String(score), 20, 66);
+
+      // lives: drawn gems
+      for (let k = 0; k < MAX_LIVES; k++) {
+        const on = k < lives;
+        const lx = 28 + k * 26, ly = 92;
+        ctx.fillStyle = on ? '#ff5a3c' : 'rgba(255,90,60,0.15)';
+        ctx.beginPath();
+        ctx.moveTo(lx, ly - 8); ctx.lineTo(lx + 8, ly); ctx.lineTo(lx, ly + 8); ctx.lineTo(lx - 8, ly); ctx.closePath();
+        ctx.fill();
+      }
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#b8ffa0';
+      ctx.font = '700 12px Arial, sans-serif';
+      ctx.fillText('BEST', W - 20, 30);
+      ctx.fillStyle = '#fff4ea';
+      ctx.font = '900 26px Arial, sans-serif';
+      ctx.fillText(String(Math.max(best, score)), W - 20, 60);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = chain >= 3 ? '#ffd84f' : '#ffb49c';
+      ctx.font = '900 22px Arial, sans-serif';
+      ctx.fillText(`CHAIN ${chain}   x${mult}`, W / 2, 110);
+
+      // "next tap" hint under the grid
+      if (r && r.lastHue >= 0) {
+        const hue = HUES[r.lastHue];
+        const y = lay.gy + lay.size + 38;
+        ctx.textAlign = 'center';
+        ctx.font = '700 16px Arial, sans-serif';
+        ctx.fillStyle = '#ffe9dc';
+        const label = 'NEXT: any colour except ';
+        const wLabel = ctx.measureText(label).width;
+        const wName = ctx.measureText(hue.name).width;
+        const startX = W / 2 - (wLabel + 22 + wName) / 2;
+        ctx.textAlign = 'left';
+        ctx.fillText(label, startX, y);
+        ctx.fillStyle = hue.hex;
+        ctx.beginPath(); ctx.arc(startX + wLabel + 10, y - 6, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.fillText(hue.name, startX + wLabel + 22, y);
+      } else if (phase === 'playing') {
+        ctx.textAlign = 'center';
+        ctx.font = '700 16px Arial, sans-serif';
+        ctx.fillStyle = '#ffe9dc';
+        ctx.fillText('NEXT: any colour', W / 2, lay.gy + lay.size + 38);
+      }
+    }
+
+    function draw() {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const sx = shake > 0 ? (Math.random() - 0.5) * shake * 16 : 0;
+      const sy = shake > 0 ? (Math.random() - 0.5) * shake * 16 : 0;
+      ctx.save();
+      ctx.translate(sx, sy);
+
+      const bg = ctx.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, '#07051a');
+      bg.addColorStop(1, '#1d0814');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-30, -30, W + 60, H + 60);
+
+      const pulse = 0.55 + 0.45 * Math.sin(clock * 1.6);
+      const glow = ctx.createRadialGradient(W / 2, H * 1.05, 20, W / 2, H * 1.05, H * 0.8);
+      glow.addColorStop(0, `rgba(255,90,60,${0.32 * pulse})`);
+      glow.addColorStop(1, 'rgba(255,90,60,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(-30, -30, W + 60, H + 60);
+
+      // grid plate
+      ctx.fillStyle = 'rgba(255,255,255,0.03)';
+      ctx.strokeStyle = 'rgba(255,120,80,0.16)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(lay.gx - 8, lay.gy - 8, lay.size + 16, lay.size + 16, 18);
+      else ctx.rect(lay.gx - 8, lay.gy - 8, lay.size + 16, lay.size + 16);
+      ctx.fill(); ctx.stroke();
+
+      for (let i = 0; i < CELLS; i++) {
+        const v = run ? run.vents[i] : null;
+        if (v) drawVent(i, v); else drawEmpty(i);
+      }
+
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of particles) {
+        const a = 1 - p.life / p.max;
+        ctx.fillStyle = `rgba(${p.rgb.join(',')},${a.toFixed(3)})`;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+
+      ctx.textAlign = 'center';
+      ctx.font = '900 22px Arial, sans-serif';
+      for (const p of pops) {
+        const a = clamp(1 - p.life / 0.9, 0, 1);
+        ctx.globalAlpha = a;
+        ctx.fillStyle = p.hex;
+        ctx.fillText(p.text, p.x, p.y - 30 - p.life * 50);
+      }
+      ctx.globalAlpha = 1;
+
+      drawHud();
+      ctx.restore();
+    }
+
+    // ---- loop & wiring ----------------------------------------------------
+    function frame(ts) {
+      const dt = Math.min(0.05, (ts - last) / 1000);
+      last = ts;
+      update(dt);
+      sync();
+      draw();
+      raf = requestAnimationFrame(frame);
+    }
+
+    layout();
+    sync();
+    window.addEventListener('resize', layout);
+    canvas.addEventListener('pointerdown', onDown);
+    raf = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', layout);
+      canvas.removeEventListener('pointerdown', onDown);
+    };
+  }, []);
+
+  return (
+    <div className="stage" style={{ position: 'absolute', inset: 0 }}>
+      <canvas ref={canvasRef} />
+      {ui.phase !== 'playing' && (
+        <div className="overlay">
+          <div className="card">
+            {ui.phase === 'menu' ? (
+              <>
+                <div className="title">MAGMA VENTS</div>
+                <div className="line">Tap a vent. Your next tap must be a <b>different colour</b>. Repeat a colour and the chain breaks.</div>
+                <div className="legend">Let a ring run out and that vent erupts, costing a life. Tap while the ring is bright for double points.</div>
+                <div className="stat best-stat">Best <b>{ui.best}</b></div>
+              </>
+            ) : (
+              <>
+                <div className="title">GAME OVER</div>
+                <div className="stat">Score <b>{ui.score}</b></div>
+                <div className="stat best-stat">Best <b>{ui.best}</b></div>
+              </>
+            )}
+            <button data-testid="start-btn" onClick={() => startRef.current()}>
+              {ui.phase === 'menu' ? 'Start' : 'Play again'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
