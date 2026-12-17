@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Pulse Wire</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #07051a; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  canvas { position: absolute; left: 0; top: 0; touch-action: none; display: block; }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+    background: radial-gradient(circle at 50% 45%, rgba(7,5,26,0.2), rgba(7,5,26,0.75));
+  }
+  .card {
+    pointer-events: auto;
+    width: min(330px, 88vw);
+    text-align: center;
+    color: #e6f9ff;
+    padding: 22px 18px 24px;
+    border-radius: 18px;
+    background: rgba(10,8,34,0.88);
+    border: 1px solid rgba(57,230,255,0.4);
+    box-shadow: 0 0 28px rgba(57,230,255,0.2), inset 0 0 22px rgba(255,79,216,0.08);
+  }
+  .title {
+    font-size: 34px; font-weight: 900; letter-spacing: 3px;
+    background: linear-gradient(90deg, #39e6ff, #ff4fd8, #b46bff, #39e6ff);
+    background-size: 300% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: sheen 6s linear infinite;
+    margin-bottom: 10px;
+  }
+  @keyframes sheen { to { background-position: 300% 0; } }
+  .line { font-size: 16px; line-height: 1.4; margin-bottom: 10px; }
+  .legend { font-size: 13px; line-height: 1.5; opacity: 0.75; margin-bottom: 14px; }
+  .stat { font-size: 17px; margin: 6px 0; opacity: 0.9; }
+  .stat b { color: #ffd84f; font-size: 22px; margin-left: 6px; }
+  .best-stat b { color: #7dff5a; }
+  button {
+    margin-top: 12px;
+    min-width: 180px; min-height: 52px; padding: 12px 30px;
+    font-size: 18px; font-weight: 800; letter-spacing: 1px;
+    color: #10071f; background: #39e6ff; border: none; border-radius: 999px;
+    box-shadow: 0 0 18px rgba(57,230,255,0.6);
+    cursor: pointer; touch-action: manipulation;
+  }
+  button:active { transform: scale(0.97); }
+  .hud {
+    position: absolute; left: 0; right: 0; top: 0;
+    padding: 12px 14px 0;
+    pointer-events: none;
+    color: #e6f9ff;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .hud-row { display: flex; justify-content: space-between; align-items: flex-start; }
+  .score { font-size: 34px; font-weight: 900; line-height: 1; text-shadow: 0 0 12px rgba(57,230,255,0.7); }
+  .mult { font-size: 16px; color: #ff4fd8; margin-left: 8px; font-weight: 800; }
+  .small { font-size: 12px; letter-spacing: 1px; opacity: 0.75; }
+  .lives { font-size: 22px; color: #ff4fd8; text-shadow: 0 0 10px rgba(255,79,216,0.8); letter-spacing: 3px; }
+  .prompt {
+    text-align: center; font-size: 20px; font-weight: 800; letter-spacing: 2px;
+    text-shadow: 0 0 14px rgba(57,230,255,0.9);
+    min-height: 24px;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useEffect, useRef, useState } = React;
+
+// ---- constants -----------------------------------------------------------
+const DATE = '2026-12-17';
+const BEST_KEY = `arcade.${DATE}.best`;
+const COLS = 5;
+const ROWS = 7;
+const START_ROW = ROWS - 1;   // bottom row: the wire's entrance
+const EXIT_ROW = 0;           // top row: the wire always ends here
+const MAX_LIVES = 3;
+const CYAN = [57, 230, 255];
+const MAGENTA = [255, 79, 216];
+const GOLD = [255, 216, 79];
+const RED = [255, 70, 90];
+const WHITE = [255, 255, 255];
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+function loadBest() {
+  const v = Number(localStorage.getItem(BEST_KEY));
+  return Number.isFinite(v) ? v : 0;
+}
+
+// ---- rules ----------------------------------------------------------------
+// Wire length grows every other round: 7 nodes at first, up to 13.
+const minLenFor = r => Math.min(7 + Math.floor((r - 1) / 2), 13);
+
+function roundTiming(L, r) {
+  const step = Math.max(0.15, 0.36 - 0.012 * (r - 1));   // seconds per node in the pulse
+  const flash = Math.max(0.3, step * 1.8);                 // how long a passed node stays lit
+  return {
+    step,
+    flash,
+    revealDur: (L - 1) * step + flash,
+    hold: Math.max(0.45, 1.6 - 0.07 * (r - 1)),           // dark memory window
+    drawTime: clamp(3.2 + L * 0.55 - 0.08 * (r - 1), 4.5, 9),
+  };
+}
+
+// Random walk from the bottom row to the top row. Moves: up, left, right.
+// Self-avoiding, so every wire is a single unbroken route.
+function genPath(minLen) {
+  let fallback = null;
+  for (let attempt = 0; attempt < 400; attempt++) {
+    const c0 = Math.floor(Math.random() * COLS);
+    const path = [[c0, START_ROW]];
+    const seen = new Set([`${c0},${START_ROW}`]);
+    let stuck = false;
+    while (path[path.length - 1][1] !== EXIT_ROW) {
+      const [c, r] = path[path.length - 1];
+      const free = [[c, r - 1], [c - 1, r], [c + 1, r]]
+        .filter(([x, y]) => x >= 0 && x < COLS && y >= 0 && !seen.has(`${x},${y}`));
+      if (!free.length || path.length > 24) { stuck = true; break; }
+      const up = free.find(([, y]) => y === r - 1);
+      const next = up && (free.length === 1 || Math.random() < 0.5)
+        ? up
+        : free[Math.floor(Math.random() * free.length)];
+      path.push(next);
+      seen.add(`${next[0]},${next[1]}`);
+    }
+    if (stuck) continue;
+    const n = path.length;
+    if (n >= minLen && n <= minLen + 4) return path.map(([c, r]) => r * COLS + c);
+    if (n >= minLen && !fallback) fallback = path.map(([c, r]) => r * COLS + c);
+  }
+  if (fallback) return fallback;
+  return Array.from({ length: ROWS }, (_, i) => (ROWS - 1 - i) * COLS + 2); // straight up the middle
+}
+
+// ---- sprites & audio -----------------------------------------------------
+function makeGlow(rgb) {
+  const s = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = s;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  g.addColorStop(0, rgba(rgb, 1));
+  g.addColorStop(0.25, rgba(rgb, 0.55));
+  g.addColorStop(1, rgba(rgb, 0));
+  x.fillStyle = g;
+  x.fillRect(0, 0, s, s);
+  return c;
+}
+
+let actx = null;
+function audioInit() {
+  if (!actx) {
+    try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; }
+  }
+  if (actx && actx.state === 'suspended') actx.resume();
+  return actx;
+}
+function tone(freq, dur = 0.12, type = 'sine', vol = 0.12, slide = 0, delay = 0) {
+  const a = audioInit();
+  if (!a) return;
+  const t0 = a.currentTime + delay;
+  const o = a.createOscillator();
+  const g = a.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t0);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t0 + dur);
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(a.destination);
+  o.start(t0);
+  o.stop(t0 + dur + 0.02);
+}
+
+// ---- component ------------------------------------------------------------
+function App() {
+  const canvasRef = useRef(null);
+  const startRef = useRef(null);
+  const [screen, setScreen] = useState('menu');
+  const [hud, setHud] = useState({ score: 0, best: loadBest(), lives: MAX_LIVES, round: 0, mult: 1, prompt: '' });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+
+    // Test contract: kept live. Mutated in place on every change.
+    const G = window.__game = {
+      phase: 'menu', score: 0, round: 0, lives: MAX_LIVES,
+      stage: 'idle', lit: [], start: -1, trail: [], nodes: [],
+    };
+
+    const S = {
+      W: 0, H: 0, dpr: 1, lay: null,
+      path: [], p: null, stage: 'idle', t: 0, tv: 0, introDur: 0, resultDur: 0,      resultFail: false, streak: 0, round: 0, mult: 1,
+      drawing: false, px: 0, py: 0, retracts: 0, lastTick: -1,
+      shake: 0, flash: 0, trail: [], particles: [], rings: [], pops: [],
+    };
+
+    const SPR = {
+      cyan: makeGlow(CYAN), magenta: makeGlow(MAGENTA), gold: makeGlow(GOLD),
+      red: makeGlow(RED), white: makeGlow(WHITE),
+    };
+
+    // ---- geometry ----
+    const nodeXY = i => {
+      const { cell, ox, oy } = S.lay;
+      return { x: ox + ((i % COLS) + 0.5) * cell, y: oy + (Math.floor(i / COLS) + 0.5) * cell };
+    };
+    const hitNode = (x, y) => {
+      for (let i = 0; i < COLS * ROWS; i++) {
+        const p = nodeXY(i);
+        if (Math.hypot(x - p.x, y - p.y) < S.lay.touchR) return i;
+      }
+      return -1;
+    };
+    const adjacent = (a, b) =>
+      Math.abs((a % COLS) - (b % COLS)) + Math.abs(Math.floor(a / COLS) - Math.floor(b / COLS)) === 1;
+
+    const resize = () => {
+      S.W = window.innerWidth;
+      S.H = window.innerHeight;
+      S.dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = S.W * S.dpr;
+      canvas.height = S.H * S.dpr;
+      canvas.style.width = S.W + 'px';
+      canvas.style.height = S.H + 'px';
+      const cell = Math.min((S.W - 36) / COLS, (S.H - 250) / ROWS, 86);
+      const bw = cell * COLS;
+      const bh = cell * ROWS;
+      S.lay = {
+        cell, bw, bh,
+        ox: (S.W - bw) / 2,
+        oy: Math.max(150, S.H - bh - 70),
+        touchR: cell * 0.38,
+      };
+      G.nodes = Array.from({ length: COLS * ROWS }, (_, i) => ({ i, ...nodeXY(i) }));
+    };
+
+    // ---- effects ----
+    const burst = (i, rgb, n, speed) => {
+      const p = nodeXY(i);
+      for (let k = 0; k < n; k++) {
+        const a = Math.random() * Math.PI * 2;
+        const v = speed * (0.4 + Math.random() * 0.8);
+        const life = 0.45 + Math.random() * 0.4;
+        S.particles.push({ x: p.x, y: p.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life, max: life, c: rgb, s: S.lay.cell * (0.12 + Math.random() * 0.1) });
+      }
+    };
+    const ring = (i, rgb) => {
+      const p = nodeXY(i);
+      S.rings.push({ x: p.x, y: p.y, life: 0.5, max: 0.5, r0: S.lay.cell * 0.2, r1: S.lay.cell * 0.9, c: rgb });
+    };
+    const pop = (text, i) => {
+      const p = nodeXY(i);
+      S.pops.push({ x: p.x, y: p.y - 10, text, life: 1.1, max: 1.1 });
+    };
+
+    // ---- rounds ----
+    const setStage = name => {
+      S.stage = name;
+      S.t = 0;
+      G.stage = name;
+    };
+
+    const setPrompt = prompt => setHud(h => ({ ...h, prompt }));
+
+    const startRound = () => {
+      S.round++;
+      G.round = S.round;
+      S.path = genPath(minLenFor(S.round));
+      S.p = roundTiming(S.path.length, S.round);
+      S.trail = [];
+      S.drawing = false;
+      S.retracts = 0;
+      S.lastTick = -1;
+      S.introDur = S.round === 1 ? 1.0 : 0.6;
+      G.start = S.path[0];
+      G.lit = [];
+      G.trail = S.trail;
+      setStage('intro');
+      setHud(h => ({ ...h, round: S.round, mult: 1 + Math.min(4, Math.floor(S.streak / 2)), prompt: 'GET READY' }));
+    };
+
+    const gameOver = () => {
+      G.phase = 'over';
+      const best = Math.max(loadBest(), G.score);
+      localStorage.setItem(BEST_KEY, String(best));
+      setScreen('over');
+      setHud(h => ({ ...h, best, prompt: '' }));
+    };
+
+    const failRound = reason => {
+      if (S.stage !== 'draw') return;
+      S.drawing = false;
+      G.lives = Math.max(0, G.lives - 1);
+      S.streak = 0;
+      S.resultFail = true;
+      S.resultDur = 2.2;
+      S.shake = 14;
+      S.flash = 0.6;
+      setStage('result');
+      G.lit = [];
+      tone(170, 0.4, 'sawtooth', 0.14, -110);
+      const at = S.trail.length ? S.trail[S.trail.length - 1] : S.path[0];
+      burst(at, RED, 18, 260);
+      setHud(h => ({
+        ...h, lives: G.lives, mult: 1,
+        prompt: reason === 'time' ? 'TOO SLOW: WIRE LOST' : 'WRONG NODE: WIRE SHORTED',
+      }));
+    };
+
+    const completeRound = () => {
+      S.drawing = false;
+      const L = S.path.length;
+      const frac = clamp(S.tv / S.p.drawTime, 0, 1);
+      const clean = S.retracts === 0;
+      const mult = 1 + Math.min(4, Math.floor(S.streak / 2));
+      const gain = (L * 10 + Math.round(40 * frac) + (clean ? 30 : 0)) * mult;
+      G.score += gain;
+      S.streak++;
+      S.resultFail = false;
+      S.resultDur = 1.0;
+      setStage('result');
+      G.lit = [];
+      S.path.forEach((i, k) => setTimeout(() => {
+        if (S.stage === 'result') burst(i, GOLD, 4, 140);
+      }, k * 30));
+      pop(`+${gain}`, S.path[L - 1]);
+      if (clean) pop('CLEAN', S.path[Math.max(0, L - 2)]);
+      [523, 659, 784, 1047].forEach((f, k) => tone(f, 0.18, 'triangle', 0.12, 0, k * 0.06));
+      S.shake = 3;
+      setHud(h => ({
+        ...h, score: G.score, best: Math.max(loadBest(), G.score),
+        mult: 1 + Math.min(4, Math.floor(S.streak / 2)),
+        prompt: clean ? 'CLEAN WIRE' : 'WIRE COMPLETE',
+      }));
+    };
+
+    const start = () => {
+      audioInit();
+      G.phase = 'playing';
+      G.score = 0;
+      G.lives = MAX_LIVES;
+      G.round = 0;
+      S.streak = 0;
+      S.round = 0;
+      S.particles = [];
+      S.rings = [];
+      S.pops = [];
+      S.shake = 0;
+      S.flash = 0;
+      setScreen('playing');
+      setHud({ score: 0, best: loadBest(), lives: MAX_LIVES, round: 0, mult: 1, prompt: '' });
+      startRound();
+    };
+    startRef.current = start;
+
+    // ---- input ----
+    const pointerAt = e => {
+      S.px = e.clientX;
+      S.py = e.clientY;
+      return hitNode(e.clientX, e.clientY);
+    };
+    const onDown = e => {
+      audioInit();
+      if (G.phase !== 'playing' || S.stage !== 'draw') return;
+      const i = pointerAt(e);
+      if (i < 0) return;
+      const tr = S.trail;
+      if (tr.length === 0 && i === S.path[0]) {
+        tr.push(i);
+        S.drawing = true;
+        tone(520, 0.08, 'sine', 0.1);
+      } else if (tr.length > 0 && i === tr[tr.length - 1]) {
+        S.drawing = true;   // resume from the current end of the wire
+      }
+    };
+    const onMove = e => {
+      if (!S.drawing || G.phase !== 'playing' || S.stage !== 'draw') {
+        pointerAt(e);
+        return;
+      }
+      const i = pointerAt(e);
+      if (i < 0) return;
+      const tr = S.trail;
+      const last = tr[tr.length - 1];
+      if (i === last || !adjacent(i, last)) return;
+      if (tr.length >= 2 && i === tr[tr.length - 2]) {   // stepping back retracts
+        tr.pop();
+        S.retracts++;
+        tone(300, 0.06, 'sine', 0.08);
+        return;
+      }
+      if (i === S.path[tr.length]) {
+        tr.push(i);
+        burst(i, CYAN, 5, 120);
+        tone(440 + tr.length * 35, 0.09, 'triangle', 0.1);
+        if (tr.length === S.path.length) completeRound();
+      } else {
+        failRound('wrong');
+      }
+    };
+    const onUp = () => { S.drawing = false; };
+
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+
+    // ---- update ----
+    const update = dt => {
+      S.t += dt;
+      switch (S.stage) {
+        case 'intro':
+          if (S.t >= S.introDur) setStage('reveal');
+          break;
+        case 'reveal': {
+          const P = S.p;
+          const lit = [];
+          for (let j = 0; j < S.path.length; j++) {
+            const t0 = j * P.step;
+            if (S.t >= t0 && S.t < t0 + P.flash) lit.push(S.path[j]);
+          }
+          const h = Math.floor(S.t / P.step);
+          if (h !== S.lastTick && h < S.path.length) {
+            S.lastTick = h;
+            ring(S.path[h], MAGENTA);
+            tone(330 + h * 40, 0.12, 'triangle', 0.1);
+          }
+          G.lit = lit;
+          if (S.t >= P.revealDur) {
+            G.lit = [];
+            setStage('hold');
+          }
+          break;
+        }
+        case 'hold':
+          if (S.t >= S.p.hold) {
+            setStage('draw');
+            S.tv = S.p.drawTime;
+            tone(880, 0.12, 'square', 0.06);
+            setPrompt('DRAW IT BACK');
+          }
+          break;
+        case 'draw':
+          S.tv -= dt;
+          if (S.tv <= 0) failRound('time');
+          break;
+        case 'result':
+          if (S.t >= S.resultDur) {
+            if (G.lives <= 0) gameOver();
+            else startRound();
+          }
+          break;
+        default:
+          break;
+      }
+      G.trail = S.trail;
+    };
+
+    const tickFx = dt => {
+      S.shake *= Math.pow(0.02, dt);
+      S.flash *= Math.pow(0.01, dt);
+      for (const p of S.particles) {
+        p.life -= dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= Math.pow(0.05, dt);
+        p.vy *= Math.pow(0.05, dt);
+      }
+      S.particles = S.particles.filter(p => p.life > 0);
+      for (const r of S.rings) r.life -= dt;
+      S.rings = S.rings.filter(r => r.life > 0);
+      for (const p of S.pops) p.life -= dt;
+      S.pops = S.pops.filter(p => p.life > 0);
+    };
+
+    // ---- render ----
+    const sprite = (spr, x, y, size, alpha = 1) => {
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(spr, x - size / 2, y - size / 2, size, size);
+      ctx.globalAlpha = 1;
+    };
+    const strokeWire = (idxs, rgb, width, alpha) => {
+      if (idxs.length < 2) return;
+      ctx.beginPath();
+      idxs.forEach((i, k) => {
+        const p = nodeXY(i);
+        if (k === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      });
+      ctx.strokeStyle = rgba(rgb, alpha);
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    };
+
+    const render = now => {
+      const { W, H, lay } = S;
+      const { cell, ox, oy, bw, bh } = lay;
+      ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+      ctx.save();
+      ctx.translate((Math.random() - 0.5) * S.shake, (Math.random() - 0.5) * S.shake);
+
+      const bg = ctx.createRadialGradient(W / 2, oy + bh / 2, 40, W / 2, oy + bh / 2, Math.max(W, H) * 0.7);
+      bg.addColorStop(0, '#1a0f3d');
+      bg.addColorStop(1, '#07051a');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-20, -20, W + 40, H + 40);
+
+      // board frame and faint lattice
+      ctx.strokeStyle = 'rgba(57,230,255,0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(ox, oy, bw, bh);
+      ctx.strokeStyle = 'rgba(120,100,255,0.07)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let c = 0; c <= COLS; c++) { ctx.moveTo(ox + c * cell, oy); ctx.lineTo(ox + c * cell, oy + bh); }
+      for (let r = 0; r <= ROWS; r++) { ctx.moveTo(ox, oy + r * cell); ctx.lineTo(ox + bw, oy + r * cell); }
+      ctx.stroke();
+
+      // exit label
+      ctx.fillStyle = rgba(GOLD, 0.8);
+      ctx.font = 'bold 12px Segoe UI, Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('EXIT', W / 2, oy - 10);
+
+      // nodes
+      for (let i = 0; i < COLS * ROWS; i++) {
+        const p = nodeXY(i);
+        ctx.fillStyle = 'rgba(130,110,230,0.45)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, cell * 0.075, 0, Math.PI * 2);
+        ctx.fill();
+        if (i < COLS) {
+          ctx.strokeStyle = rgba(GOLD, 0.35);
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, cell * 0.22, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // gold solution after a failed round
+      if (S.stage === 'result' && S.resultFail) {
+        strokeWire(S.path, GOLD, cell * 0.12, 0.9);
+        S.path.forEach(i => { const p = nodeXY(i); sprite(SPR.gold, p.x, p.y, cell * 0.9, 0.8); });
+      }
+
+      // lit nodes (the pulse)
+      for (const i of G.lit) {
+        const p = nodeXY(i);
+        sprite(SPR.magenta, p.x, p.y, cell * 1.2, 0.95);
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, cell * 0.11, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // start node
+      if (G.start >= 0) {
+        const p = nodeXY(G.start);
+        const beat = 0.5 + 0.5 * Math.sin(now / 260);
+        sprite(SPR.cyan, p.x, p.y, cell * (0.95 + 0.2 * beat), 0.7 + 0.3 * beat);
+        ctx.fillStyle = '#e6fdff';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, cell * 0.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // player's wire
+      if (S.trail.length) {
+        ctx.globalCompositeOperation = 'lighter';
+        strokeWire(S.trail, CYAN, cell * 0.34, 0.22);
+        strokeWire(S.trail, CYAN, cell * 0.12, 0.95);
+        if (S.drawing && S.stage === 'draw') {
+          const last = nodeXY(S.trail[S.trail.length - 1]);
+          ctx.beginPath();
+          ctx.moveTo(last.x, last.y);
+          ctx.lineTo(S.px, S.py);
+          ctx.strokeStyle = rgba(CYAN, 0.35);
+          ctx.lineWidth = cell * 0.08;
+          ctx.stroke();
+        }
+        ctx.globalCompositeOperation = 'source-over';
+      }
+
+      // rings
+      for (const r of S.rings) {
+        const k = 1 - r.life / r.max;
+        const rad = r.r0 + (r.r1 - r.r0) * k;
+        ctx.strokeStyle = rgba(r.c, 1 - k);
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, rad, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // particles
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of S.particles) {
+        const k = clamp(p.life / p.max, 0, 1);
+        sprite(SPR.white, p.x, p.y, p.s * 2.2 * k, k);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = rgba(p.c, k);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.s * k, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+
+      // timer bar under the board
+      if (S.stage === 'draw') {
+        const frac = clamp(S.tv / S.p.drawTime, 0, 1);
+        const y = oy + bh + 16;
+        ctx.fillStyle = 'rgba(255,255,255,0.1)';
+        ctx.fillRect(ox, y, bw, 6);
+        ctx.fillStyle = frac > 0.35 ? rgba(CYAN, 1) : rgba(RED, 1);
+        ctx.fillRect(ox, y, bw * frac, 6);
+      }
+
+      // score pops
+      ctx.font = 'bold 22px Segoe UI, Arial';
+      for (const p of S.pops) {
+        const k = clamp(p.life / p.max, 0, 1);
+        ctx.fillStyle = `rgba(255,216,79,${k})`;
+        ctx.fillText(p.text, p.x, p.y - (1 - k) * 40);
+      }
+
+      if (S.flash > 0.01) {
+        ctx.fillStyle = rgba(RED, S.flash * 0.35);
+        ctx.fillRect(-20, -20, W + 40, H + 40);
+      }
+      ctx.restore();
+    };
+
+    // ---- loop ----
+    let last = performance.now();
+    let raf = 0;
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      if (G.phase === 'playing') update(dt);
+      tickFx(dt);
+      render(now);
+      raf = requestAnimationFrame(frame);
+    };
+
+    resize();
+    window.addEventListener('resize', resize);
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
+
+  const lives = '♥'.repeat(hud.lives) + '♡'.repeat(MAX_LIVES - hud.lives);
+
+  return (
+    <>
+      <canvas ref={canvasRef} />
+      {screen === 'playing' && (
+        <div className="hud">
+          <div className="hud-row">
+            <div>
+              <div className="small">SCORE</div>
+              <div>
+                <span className="score">{hud.score}</span>
+                {hud.mult > 1 && <span className="mult">×{hud.mult}</span>}
+              </div>
+              <div className="small">BEST {Math.max(hud.best, hud.score)}</div>
+            </div>
+            <div style={{ textAlign: 'right' }}>
+              <div className="small">ROUND {hud.round}</div>
+              <div className="lives">{lives}</div>
+            </div>
+          </div>
+          <div className="prompt">{hud.prompt}</div>
+        </div>
+      )}
+      {screen !== 'playing' && (
+        <div className="overlay">
+          <div className="card">
+            {screen === 'menu' ? (
+              <>
+                <div className="title">PULSE WIRE</div>
+                <div className="line">Watch the pulse light a hidden wire from the glowing start to the top, then drag it back from memory.</div>
+                <div className="legend">Drag node to neighbouring node. A wrong node or a slow draw costs a life. Clean wires score more.</div>
+              </>
+            ) : (
+              <>
+                <div className="title">WIRE LOST</div>
+                <div className="stat">Score<b>{hud.score}</b></div>
+                <div className="stat best-stat">Best<b>{hud.best}</b></div>
+              </>
+            )}
+            <button data-testid="start-btn" onClick={() => startRef.current && startRef.current()}>
+              {screen === 'menu' ? 'START' : 'PLAY AGAIN'}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
