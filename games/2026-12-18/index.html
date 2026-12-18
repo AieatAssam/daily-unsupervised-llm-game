@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Harbor Flare</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05031a; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: absolute; left: 0; top: 0; width: 375px; height: 667px;
+    transform-origin: 0 0; touch-action: none;
+  }
+  canvas { position: absolute; left: 0; top: 0; width: 375px; height: 667px; display: block; touch-action: none; }
+  .hud { position: absolute; inset: 0; pointer-events: none; color: #e6f9ff; }
+  .hud-row {
+    position: absolute; left: 16px; right: 16px; top: 14px;
+    display: flex; justify-content: space-between; align-items: flex-start;
+  }
+  .small { font-size: 12px; letter-spacing: 1.5px; opacity: 0.75; }
+  .score { font-size: 36px; font-weight: 900; line-height: 1; color: #ffd84f; text-shadow: 0 0 12px rgba(255,216,79,0.6); }
+  .right { text-align: right; }
+  .lives { font-size: 20px; color: #ff4fd8; text-shadow: 0 0 10px rgba(255,79,216,0.8); letter-spacing: 3px; margin-top: 4px; }
+  .risk {
+    position: absolute; top: 86px; left: 0; right: 0; text-align: center;
+    font-size: 14px; font-weight: 800; letter-spacing: 2px; opacity: 0.85;
+  }
+  .risk b { font-size: 24px; color: #ff4fd8; margin: 0 4px; text-shadow: 0 0 12px rgba(255,79,216,0.7); }
+  .mult { color: #ffd84f; margin-left: 6px; font-size: 16px; }
+  .overlay {
+    position: fixed; inset: 0; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 45%, rgba(5,3,26,0.2), rgba(5,3,26,0.8));
+  }
+  .card {
+    pointer-events: auto;
+    width: min(330px, 88vw); text-align: center; color: #e6f9ff;
+    padding: 22px 18px 24px; border-radius: 18px;
+    background: rgba(10,8,34,0.9);
+    border: 1px solid rgba(57,230,255,0.4);
+    box-shadow: 0 0 28px rgba(57,230,255,0.2), inset 0 0 22px rgba(255,79,216,0.08);
+  }
+  .title {
+    font-size: 32px; font-weight: 900; letter-spacing: 3px; margin-bottom: 10px;
+    background: linear-gradient(90deg, #39e6ff, #ff4fd8, #ffd84f, #39e6ff);
+    background-size: 300% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    animation: sheen 6s linear infinite;
+  }
+  @keyframes sheen { to { background-position: 300% 0; } }
+  .line { font-size: 16px; line-height: 1.4; margin-bottom: 10px; }
+  .legend { font-size: 13px; line-height: 1.5; opacity: 0.75; margin-bottom: 14px; }
+  .stat { font-size: 17px; margin: 6px 0; opacity: 0.9; }
+  .stat b { color: #ffd84f; font-size: 22px; margin-left: 6px; }
+  .stat .lost { color: #ff4f78; }
+  .best-stat b { color: #7dff5a; }
+  button.go {
+    margin-top: 12px; min-width: 180px; min-height: 52px; padding: 12px 30px;
+    font-size: 18px; font-weight: 800; letter-spacing: 1px;
+    color: #10071f; background: #39e6ff; border: none; border-radius: 999px;
+    box-shadow: 0 0 18px rgba(57,230,255,0.6);
+    cursor: pointer; touch-action: manipulation;
+  }
+  button.go:active { transform: scale(0.97); }
+  .bank {
+    position: absolute; left: 50%; top: 590px; transform: translateX(-50%);
+    pointer-events: auto; margin: 0;
+    min-width: 230px; min-height: 52px; padding: 12px 24px;
+    font-size: 17px; font-weight: 900; letter-spacing: 1.5px; color: #10071f;
+    background: #ffd84f; border: none; border-radius: 999px;
+    box-shadow: 0 0 18px rgba(255,216,79,0.55);
+    cursor: pointer; touch-action: manipulation; white-space: nowrap;
+  }
+  .bank:active { transform: translateX(-50%) scale(0.97); }
+  .bank.empty { background: #2a2d52; color: #7d84b8; box-shadow: none; cursor: default; }
+  .bank.urgent { background: #ff4f78; color: #fff; box-shadow: 0 0 22px rgba(255,79,120,0.8); animation: throb 0.45s ease-in-out infinite alternate; }
+  @keyframes throb { to { transform: translateX(-50%) scale(1.06); } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useEffect, useRef, useState } = React;
+
+// ---- constants -----------------------------------------------------------
+const W = 375, H = 667;              // logical play field (portrait phone)
+const LAMP = { x: 187, y: 380 };     // lighthouse lamp
+const RING_R = 92;                   // radius of the rotating shutter
+const WRECK_R = RING_R + 10;         // a boat reaching this radius wrecks on the shutter
+const URGENT_R = RING_R + 60;        // boats inside this radius glow red
+const BOAT_R = 13;
+const MAX_LIVES = 3;
+const DAY = '2026-12-18';
+const BEST_KEY = `arcade.${DAY}.best`;
+const TAU = Math.PI * 2;
+
+const wrap = a => ((a + Math.PI) % TAU + TAU) % TAU - Math.PI;
+const loadBest = () => Number(localStorage.getItem(BEST_KEY)) || 0;
+const multOf = streak => Math.min(5, 1 + Math.floor(streak / 3));
+
+// Difficulty curves, all functions of elapsed seconds.
+const spawnEvery = t => Math.max(1.1, 2.4 - t * 0.015);
+const boatSpeed = t => 14 + Math.min(t, 100) * 0.16;  // px/s; brisker opening, same late pace
+const gapSpeed = t => 1.2 + Math.min(t, 90) * 0.0067;   // rad/s
+const gapWidthAt = t => Math.max(0.66, 1.5 - t * 0.0093); // rad (wide opening early so the first cargo lands fast)
+
+// Pre-rendered glow sprites: additive blits instead of per-frame shadowBlur.
+function glowSprite(rgb, size = 96) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const r = size / 2;
+  const grd = g.createRadialGradient(r, r, 0, r, r, r);
+  grd.addColorStop(0, `rgba(${rgb},1)`);
+  grd.addColorStop(0.3, `rgba(${rgb},0.45)`);
+  grd.addColorStop(1, `rgba(${rgb},0)`);
+  g.fillStyle = grd;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
+const SPR = {
+  cyan: glowSprite('57,230,255'),
+  pink: glowSprite('255,79,216'),
+  red: glowSprite('255,79,120'),
+  gold: glowSprite('255,216,79'),
+};
+
+// Distance from the lamp to the canvas edge along direction (dx, dy).
+function edgeDist(dx, dy) {
+  let t = Infinity;
+  if (dx > 1e-6) t = Math.min(t, (W - LAMP.x) / dx);
+  else if (dx < -1e-6) t = Math.min(t, -LAMP.x / dx);
+  if (dy > 1e-6) t = Math.min(t, (H - LAMP.y) / dy);
+  else if (dy < -1e-6) t = Math.min(t, -LAMP.y / dy);
+  return t;
+}
+
+function App() {
+  const [phase, setPhase] = useState('menu');
+  const [hud, setHud] = useState({ score: 0, pot: 0, mult: 1, lives: MAX_LIVES, best: loadBest(), urgent: false });
+  const [over, setOver] = useState({ score: 0, best: 0, lost: 0 });
+  const stageRef = useRef(null);
+  const canvasRef = useRef(null);
+  const actions = useRef({});
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    let s = 1, dpr = 1, ox = 0, oy = 0;
+
+    const layout = () => {
+      dpr = window.devicePixelRatio || 1;
+      s = Math.min(window.innerWidth / W, window.innerHeight / H);
+      ox = (window.innerWidth - W * s) / 2;
+      oy = (window.innerHeight - H * s) / 2;
+      canvas.width = Math.round(W * s * dpr);
+      canvas.height = Math.round(H * s * dpr);
+      stage.style.transform = `translate(${ox}px, ${oy}px) scale(${s})`;
+    };
+    layout();
+    window.addEventListener('resize', layout);
+
+    // Test contract: kept live. Coordinates in page px; angles in radians.
+    const G = window.__game = {
+      phase: 'menu', score: 0, pot: 0, lives: MAX_LIVES, streak: 0, scale: s,
+      lamp: { x: 0, y: 0 }, ring: { r: 0 }, gap: { center: 0, width: 0 },
+      boats: [], aim: null,
+    };
+
+    const S = {
+      t: 0, gapC: 0.4, gapW: 1.2, nextSpawn: 1.0, convoyAt: 22,
+      boats: [], parts: [], rings: [], texts: [], beam: null,
+      shake: 0, flash: 0, flashCol: '255,79,120',
+      holding: false, pid: null, aim: null,
+      pot: 0, streak: 0, lives: MAX_LIVES, nextId: 1, audio: null,
+    };
+
+    // ---- sound ----------------------------------------------------------
+    const ensureAudio = () => {
+      if (!S.audio) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) S.audio = new AC();
+      }
+      if (S.audio && S.audio.state === 'suspended') S.audio.resume();
+      return S.audio;
+    };
+    const tone = (freq, dur, type, vol, slide = 1, delay = 0) => {
+      const a = S.audio;
+      if (!a || a.state !== 'running') return;
+      const t0 = a.currentTime + delay;
+      const o = a.createOscillator(), g = a.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, t0);
+      if (slide !== 1) o.frequency.exponentialRampToValueAtTime(freq * slide, t0 + dur);
+      g.gain.setValueAtTime(vol, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(a.destination);
+      o.start(t0); o.stop(t0 + dur + 0.05);
+    };
+
+    // ---- effects --------------------------------------------------------
+    const burst = (x, y, col, n, spd) => {
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * TAU, v = spd * (0.35 + Math.random() * 0.75);
+        const life = 0.45 + Math.random() * 0.35;
+        S.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, col, life, ttl: life });
+      }
+      if (S.parts.length > 320) S.parts.splice(0, S.parts.length - 320);
+    };
+    const text = (x, y, str, col, big = false) => S.texts.push({ x, y, str, col, big, life: 0.9, ttl: 0.9 });
+
+    // ---- game actions ---------------------------------------------------
+    const sync = () => setHud({
+      score: G.score, pot: S.pot, mult: multOf(S.streak), lives: S.lives,
+      best: loadBest(), urgent: S.boats.some(b => b.d < URGENT_R),
+    });
+
+    const pickAngle = () => {
+      for (let i = 0; i < 24; i++) {
+        const a = Math.random() * TAU;
+        if (S.boats.every(b => Math.abs(wrap(b.a - a)) > 0.5)) return a;
+      }
+      return null;
+    };
+    const spawn = a => {
+      S.boats.push({ id: S.nextId++, a, d: edgeDist(Math.cos(a), Math.sin(a)) - 3, r: BOAT_R });
+    };
+
+    const startGame = () => {
+      ensureAudio();
+      Object.assign(S, {
+        t: 0, gapC: 0.4, gapW: 1.5, nextSpawn: 1.0, convoyAt: 22,
+        boats: [], parts: [], rings: [], texts: [], beam: null,
+        shake: 0, flash: 0, holding: false, pid: null, aim: null,
+        pot: 0, streak: 0, lives: MAX_LIVES,
+      });
+      G.score = 0;
+      G.phase = 'playing';
+      setPhase('playing');
+      sync();
+    };
+
+    const endGame = () => {
+      const lost = S.pot;
+      S.pot = 0;
+      G.phase = 'over';
+      const best = Math.max(loadBest(), G.score);
+      localStorage.setItem(BEST_KEY, String(best));
+      setOver({ score: G.score, best, lost });
+      setPhase('over');
+      sync();
+    };
+
+    const bank = () => {
+      if (G.phase !== 'playing' || S.pot <= 0) return;
+      ensureAudio();
+      G.score += S.pot;
+      text(LAMP.x, 572, `BANKED +${S.pot}`, '#ffd84f', true);
+      burst(LAMP.x, 590, '255,216,79', 26, 160);
+      tone(523, 0.14, 'triangle', 0.09);
+      tone(659, 0.14, 'triangle', 0.09, 1, 0.07);
+      tone(784, 0.22, 'triangle', 0.09, 1, 0.14);
+      S.pot = 0;
+      sync();
+    };
+    actions.current.start = startGame;
+    actions.current.bank = bank;
+
+    const wreck = b => {
+      S.lives -= 1;
+      const x = LAMP.x + Math.cos(b.a) * WRECK_R, y = LAMP.y + Math.sin(b.a) * WRECK_R;
+      burst(x, y, '255,79,120', 30, 200);
+      S.rings.push({ x, y, r: 8, max: 60, col: '255,79,120', life: 0.6, ttl: 0.6 });
+      text(x, y - 16, 'WRECKED', '#ff4f78', false);
+      if (S.pot > 0) {
+        text(LAMP.x, 232, `CARGO LOST -${S.pot}`, '#ff4f78', true);
+        S.pot = 0;
+      }
+      S.streak = 0;
+      S.shake = 14; S.flash = 0.25; S.flashCol = '255,79,120';
+      tone(90, 0.7, 'sawtooth', 0.18, 0.3);
+    };
+
+    // One shot per release. Shots pass only through the open gap; the first boat on the ray is hit.
+    const fire = angle => {
+      if (G.phase !== 'playing' || angle == null) return;
+      ensureAudio();
+      const dx = Math.cos(angle), dy = Math.sin(angle);
+      const open = Math.abs(wrap(angle - S.gapC)) <= S.gapW / 2;
+      if (!open) {
+        S.streak = 0;
+        S.beam = { angle, t: 0.25, len: RING_R, hit: false, blocked: true };
+        text(LAMP.x + dx * (RING_R + 22), LAMP.y + dy * (RING_R + 22), 'BLOCKED', '#ff4f78', false);
+        S.shake = Math.max(S.shake, 3);
+        tone(170, 0.18, 'sawtooth', 0.07, 0.6);
+        sync();
+        return;
+      }
+      let target = null;
+      for (const b of S.boats) {
+        const diff = wrap(b.a - angle);
+        const along = b.d * Math.cos(diff), perp = b.d * Math.sin(diff);
+        if (along > 0 && Math.abs(perp) < b.r + 6 && (!target || b.d < target.d)) target = b;
+      }
+      if (target) {
+        S.streak++;
+        const m = multOf(S.streak);
+        const close = target.d < RING_R + 45;
+        const val = (10 + (close ? 5 : 0)) * m;
+        S.pot += val;
+        const bx = LAMP.x + Math.cos(target.a) * target.d, by = LAMP.y + Math.sin(target.a) * target.d;
+        S.boats = S.boats.filter(b => b !== target);
+        S.beam = { angle, t: 0.25, len: target.d, hit: true, blocked: false };
+        burst(bx, by, '57,230,255', 22, 170);
+        burst(bx, by, '255,216,79', 8, 110);
+        S.rings.push({ x: bx, y: by, r: 4, max: 34, col: '57,230,255', life: 0.45, ttl: 0.45 });
+        text(bx, by - 18, `+${val}`, '#ffd84f', true);
+        if (close) text(bx, by - 40, 'CLOSE CALL', '#ff4fd8', false);
+        S.shake = Math.max(S.shake, 4); S.flash = 0.12; S.flashCol = '57,230,255';
+        tone(880, 0.16, 'triangle', 0.09, 1.6);
+        tone(1320, 0.12, 'sine', 0.05, 1.3, 0.05);
+      } else {
+        S.streak = 0;
+        S.beam = { angle, t: 0.25, len: edgeDist(dx, dy), hit: false, blocked: false };
+        text(LAMP.x + dx * 150, LAMP.y + dy * 150, 'MISS', '#9fb3ff', false);
+        tone(260, 0.14, 'square', 0.05, 0.7);
+      }
+      sync();
+    };
+
+    // ---- simulation -----------------------------------------------------
+    const update = dt => {
+      S.t += dt;
+      S.gapC = wrap(S.gapC + gapSpeed(S.t) * dt);
+      S.gapW = gapWidthAt(S.t);
+
+      S.nextSpawn -= dt;
+      if (S.nextSpawn <= 0) {
+        const a = pickAngle();
+        if (a !== null) spawn(a);
+        S.nextSpawn = spawnEvery(S.t);
+      }
+      if (S.t >= S.convoyAt) {
+        S.convoyAt += 16;
+        const a = pickAngle();
+        const b = a === null ? null : a + 0.42;
+        if (a !== null && S.boats.every(o => Math.abs(wrap(o.a - b)) > 0.3)) { spawn(a); spawn(b); }
+      }
+
+      const v = boatSpeed(S.t);
+      const keep = [];
+      for (const b of S.boats) {
+        b.d -= v * dt;
+        if (b.d <= WRECK_R) wreck(b);
+        else keep.push(b);
+      }
+      S.boats = keep;
+      if (S.lives <= 0) { endGame(); return; }
+
+      const damp = Math.exp(-3 * dt);
+      for (const p of S.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= damp; p.vy *= damp; p.life -= dt; }
+      S.parts = S.parts.filter(p => p.life > 0);
+      for (const r of S.rings) { r.life -= dt; r.r += (r.max - r.r) * Math.min(1, dt * 9); }
+      S.rings = S.rings.filter(r => r.life > 0);
+      for (const t of S.texts) { t.life -= dt; t.y -= 26 * dt; }
+      S.texts = S.texts.filter(t => t.life > 0);
+      if (S.beam) { S.beam.t -= dt; if (S.beam.t <= 0) S.beam = null; }
+      S.shake = Math.max(0, S.shake - dt * 40);
+      S.flash = Math.max(0, S.flash - dt);
+    };
+
+    // Menu/over: the shutter keeps turning so the backdrop is alive.
+    const ambient = dt => {
+      S.gapC = wrap(S.gapC + dt * 0.9);
+      S.gapW = 1.2;
+      const damp = Math.exp(-3 * dt);
+      for (const p of S.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= damp; p.vy *= damp; p.life -= dt; }
+      S.parts = S.parts.filter(p => p.life > 0);
+    };
+
+    // ---- rendering ------------------------------------------------------
+    let clock = 0;
+    const draw = () => {
+      const jx = S.shake ? (Math.random() - 0.5) * S.shake : 0;
+      const jy = S.shake ? (Math.random() - 0.5) * S.shake : 0;
+      ctx.setTransform(s * dpr, 0, 0, s * dpr, jx * s * dpr, jy * s * dpr);
+
+      const bg = ctx.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, '#05031a');
+      bg.addColorStop(0.6, '#0a0f35');
+      bg.addColorStop(1, '#120a33');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-20, -20, W + 40, H + 40);
+
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(57,230,255,0.08)';
+      for (let i = 0; i < 9; i++) {
+        const y0 = 40 + i * 70;
+        ctx.beginPath();
+        for (let x = 0; x <= W; x += 25) {
+          const y = y0 + Math.sin(x * 0.04 + clock * 1.5 + i) * 4;
+          x === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+
+      const L = LAMP;
+      const g0 = S.gapC - S.gapW / 2, g1 = S.gapC + S.gapW / 2;
+      // closed shutter in magenta, open gap in cyan
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(255,79,216,0.85)';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.arc(L.x, L.y, RING_R, g1, g0 + TAU);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(57,230,255,1)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(L.x, L.y, RING_R, g0, g1);
+      ctx.stroke();
+      ctx.globalCompositeOperation = 'lighter';
+      const gx = L.x + Math.cos(S.gapC) * RING_R, gy = L.y + Math.sin(S.gapC) * RING_R;
+      ctx.drawImage(SPR.cyan, gx - 22, gy - 22, 44, 44);
+
+      // aim preview: cyan when the gap is over the aim, red when blocked
+      if (S.holding && S.aim !== null) {
+        const dx = Math.cos(S.aim), dy = Math.sin(S.aim);
+        const open = Math.abs(wrap(S.aim - S.gapC)) <= S.gapW / 2;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.setLineDash([7, 7]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = open ? 'rgba(57,230,255,0.9)' : 'rgba(255,79,120,0.6)';
+        ctx.beginPath();
+        ctx.moveTo(L.x, L.y);
+        ctx.lineTo(L.x + dx * edgeDist(dx, dy), L.y + dy * edgeDist(dx, dy));
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // the shot that was just fired
+      if (S.beam) {
+        const b = S.beam, a = Math.max(0, b.t / 0.25);
+        const dx = Math.cos(b.angle), dy = Math.sin(b.angle);
+        const col = b.hit ? '57,230,255' : b.blocked ? '255,79,120' : '154,170,255';
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(${col},${0.9 * a})`;
+        ctx.lineWidth = 3 + 6 * a;
+        ctx.beginPath();
+        ctx.moveTo(L.x, L.y);
+        ctx.lineTo(L.x + dx * b.len, L.y + dy * b.len);
+        ctx.stroke();
+      }
+
+      // lamp
+      ctx.globalCompositeOperation = 'lighter';
+      const pulse = 0.85 + 0.15 * Math.sin(clock * 4);
+      ctx.drawImage(SPR.gold, L.x - 60 * pulse, L.y - 60 * pulse, 120 * pulse, 120 * pulse);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#fff6d0';
+      ctx.beginPath(); ctx.arc(L.x, L.y, 11, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,216,79,0.8)';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(L.x, L.y, 17, 0, TAU); ctx.stroke();
+
+      // boats, sailing inward toward the shutter
+      for (const b of S.boats) {
+        const urgent = b.d < URGENT_R;
+        const px = L.x + Math.cos(b.a) * b.d, py = L.y + Math.sin(b.a) * b.d;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.drawImage(urgent ? SPR.red : SPR.cyan, px - 20, py - 20, 40, 40);
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(b.a + Math.PI);
+        ctx.fillStyle = urgent ? '#ff8aa0' : '#c8faff';
+        ctx.beginPath();
+        ctx.moveTo(12, 0); ctx.lineTo(-8, -8); ctx.lineTo(-4, 0); ctx.lineTo(-8, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // particles and rings
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of S.parts) {
+        const a = Math.max(0, p.life / p.ttl);
+        ctx.fillStyle = `rgba(${p.col},${a})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 1.5 + 1.8 * a, 0, TAU);
+        ctx.fill();
+      }
+      ctx.lineWidth = 2;
+      for (const r of S.rings) {
+        ctx.strokeStyle = `rgba(${r.col},${Math.max(0, r.life / r.ttl)})`;
+        ctx.beginPath(); ctx.arc(r.x, r.y, r.r, 0, TAU); ctx.stroke();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+
+      // score pops
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const t of S.texts) {
+        ctx.globalAlpha = Math.min(1, (t.life / t.ttl) * 2);
+        ctx.font = `${t.big ? 900 : 800} ${t.big ? 18 : 13}px 'Segoe UI', Arial, sans-serif`;
+        ctx.fillStyle = t.col;
+        ctx.fillText(t.str, t.x, t.y);
+      }
+      ctx.globalAlpha = 1;
+
+      if (S.flash > 0) {
+        ctx.fillStyle = `rgba(${S.flashCol},${S.flash * 0.5})`;
+        ctx.fillRect(-20, -20, W + 40, H + 40);
+      }
+    };
+
+    // Read-only state for the bot and for debugging. Page coordinates; angles in radians.
+    const publish = () => {
+      const pg = (x, y) => ({ x: ox + x * s, y: oy + y * s });
+      G.scale = s;
+      G.lamp = pg(LAMP.x, LAMP.y);
+      G.ring = { r: RING_R * s };
+      G.gap = { center: S.gapC, width: S.gapW };
+      G.boats = S.boats.map(b => {
+        const q = pg(LAMP.x + Math.cos(b.a) * b.d, LAMP.y + Math.sin(b.a) * b.d);
+        return { x: q.x, y: q.y, r: b.r * s, angle: b.a, dist: b.d * s, urgent: b.d < URGENT_R };
+      });
+      G.aim = S.aim;
+      G.pot = S.pot;
+      G.lives = S.lives;
+      G.streak = S.streak;
+    };
+
+    // ---- input: one pointer path for mouse and touch --------------------
+    const aimOf = e => {
+      const x = (e.clientX - ox) / s, y = (e.clientY - oy) / s;
+      const dx = x - LAMP.x, dy = y - LAMP.y;
+      if (dx * dx + dy * dy < 400) return null;
+      return Math.atan2(dy, dx);
+    };
+    const onDown = e => {
+      if (e.target.closest && e.target.closest('button')) return;
+      if (G.phase !== 'playing') return;
+      e.preventDefault();
+      ensureAudio();
+      S.holding = true;
+      S.pid = e.pointerId;
+      try { stage.setPointerCapture(e.pointerId); } catch (_) {}
+      const a = aimOf(e);
+      if (a !== null) S.aim = a;
+      if (S.aim === null) S.aim = -Math.PI / 2;
+    };
+    const onMove = e => {
+      if (!S.holding || e.pointerId !== S.pid) return;
+      const a = aimOf(e);
+      if (a !== null) S.aim = a;
+    };
+    const onUp = e => {
+      if (!S.holding || e.pointerId !== S.pid) return;
+      S.holding = false;
+      const a = aimOf(e);
+      if (a !== null) S.aim = a;
+      fire(S.aim);
+    };
+    const onCancel = e => {
+      if (e.pointerId === S.pid) S.holding = false;
+    };
+    const onKey = e => {
+      if (e.code === 'Space' || e.code === 'KeyB') {
+        e.preventDefault();
+        bank();
+      }
+    };
+    stage.addEventListener('pointerdown', onDown);
+    stage.addEventListener('pointermove', onMove);
+    stage.addEventListener('pointerup', onUp);
+    stage.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+
+    // ---- loop -----------------------------------------------------------
+    let raf = 0, last = 0, lastSync = 0;
+    const frame = now => {
+      raf = requestAnimationFrame(frame);
+      const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
+      last = now;
+      clock += dt;
+      if (G.phase === 'playing') update(dt);
+      else ambient(dt);
+      publish();
+      draw();
+      if (G.phase === 'playing' && now - lastSync > 120) { lastSync = now; sync(); }
+    };
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', layout);
+      window.removeEventListener('keydown', onKey);
+      stage.removeEventListener('pointerdown', onDown);
+      stage.removeEventListener('pointermove', onMove);
+      stage.removeEventListener('pointerup', onUp);
+      stage.removeEventListener('pointercancel', onCancel);
+    };
+  }, []);
+
+  return (
+    <>
+      <div className="stage" ref={stageRef}>
+        <canvas ref={canvasRef} />
+        {phase === 'playing' && (
+          <div className="hud">
+            <div className="hud-row">
+              <div>
+                <div className="small">BANKED</div>
+                <div className="score">{hud.score}</div>
+              </div>
+              <div className="right">
+                <div className="small">BEST {hud.best}</div>
+                <div className="lives">{'●'.repeat(hud.lives)}{'○'.repeat(MAX_LIVES - hud.lives)}</div>
+              </div>
+            </div>
+            <div className="risk">
+              AT RISK <b>{hud.pot}</b>
+              {hud.mult > 1 && <span className="mult">×{hud.mult}</span>}
+            </div>
+            <button
+              data-testid="bank-btn"
+              className={'bank' + (hud.pot <= 0 ? ' empty' : hud.urgent ? ' urgent' : '')}
+              onClick={() => actions.current.bank()}
+            >
+              {hud.pot > 0 ? `BANK ${hud.pot}` : 'NOTHING TO BANK'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {phase === 'menu' && (
+        <div className="overlay">
+          <div className="card">
+            <div className="title">HARBOR FLARE</div>
+            <div className="line">Drag to aim the lamp. Release to fire, but only through the spinning shutter gap.</div>
+            <div className="legend">Hits fill your cargo pot. Bank it before a boat wrecks on the shutter: a wreck sinks unbanked cargo.</div>
+            <button className="go" data-testid="start-btn" onClick={() => actions.current.start()}>START</button>
+          </div>
+        </div>
+      )}
+
+      {phase === 'over' && (
+        <div className="overlay">
+          <div className="card">
+            <div className="title">WRECKED</div>
+            <div className="stat">Banked<b>{over.score}</b></div>
+            <div className="stat best-stat">Best<b>{over.best}</b></div>
+            {over.lost > 0 && <div className="stat lost">Cargo lost: {over.lost}</div>}
+            <div className="legend" style={{ marginTop: 10 }}>Bank earlier next time. Lamp, gap, then aim.</div>
+            <button className="go" data-testid="start-btn" onClick={() => actions.current.start()}>PLAY AGAIN</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
