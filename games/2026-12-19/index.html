@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Cloud Keeper</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05031a; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: absolute; left: 0; top: 0; width: 375px; height: 667px;
+    transform-origin: 0 0; touch-action: none;
+  }
+  canvas { position: absolute; left: 0; top: 0; width: 375px; height: 667px; display: block; touch-action: none; }
+  .overlay {
+    position: absolute; inset: 0; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 45%, rgba(5,3,26,0.2), rgba(5,3,26,0.85));
+  }
+  .card {
+    pointer-events: auto;
+    width: 300px; text-align: center; color: #e6f9ff;
+    padding: 22px 18px 24px; border-radius: 18px;
+    background: rgba(10,8,34,0.92);
+    border: 1px solid rgba(120,220,255,0.45);
+    box-shadow: 0 0 28px rgba(120,220,255,0.22), inset 0 0 22px rgba(141,123,255,0.1);
+  }
+  .title {
+    font-size: 30px; font-weight: 900; letter-spacing: 2px; margin: 0 0 8px;
+    color: #9ff0ff; text-shadow: 0 0 14px rgba(120,220,255,0.8);
+  }
+  .sub { font-size: 14px; line-height: 1.45; opacity: 0.92; margin: 8px 0 16px; }
+  .big { font-size: 48px; font-weight: 900; line-height: 1; color: #ffd84f; text-shadow: 0 0 14px rgba(255,216,79,0.7); }
+  .label { font-size: 12px; letter-spacing: 2px; opacity: 0.7; margin-top: 6px; }
+  .newbest { margin-top: 10px; font-size: 14px; font-weight: 900; letter-spacing: 2px; color: #39ff8a; text-shadow: 0 0 10px rgba(57,255,138,0.8); }
+  .best-line { font-size: 13px; opacity: 0.75; margin: 12px 0 16px; letter-spacing: 1px; }
+  .btn {
+    min-width: 180px; min-height: 48px; padding: 12px 28px;
+    font-size: 18px; font-weight: 800; color: #05031a; letter-spacing: 1px;
+    border: 0; border-radius: 999px; cursor: pointer;
+    background: linear-gradient(90deg, #39e6ff, #8d7bff, #ff4fd8);
+    background-size: 200% 100%;
+    box-shadow: 0 0 18px rgba(57,230,255,0.5);
+    animation: shift 3s linear infinite;
+  }
+  @keyframes shift { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const W = 375, H = 667;
+const CY = 136;            // cloud centre line
+const GY = 556;            // top of the crop soil
+const PITCH = 74, PW = 66, NP = 5;
+const CX_MIN = 40, CX_MAX = 335;
+const BEST_KEY = 'arcade.2026-12-19.best';
+const C = { cyan: '#39e6ff', gold: '#ffd84f', pink: '#ff4fd8', green: '#39ff8a', red: '#ff4f6a', violet: '#8d7bff', ice: '#dff8ff' };
+const STARS = Array.from({ length: 46 }, () => ({ x: Math.random() * W, y: Math.random() * 380, r: 1 + Math.random() * 1.4, p: Math.random() * 6 }));
+const glowCache = {};
+
+const G = {
+  phase: 'menu', onPhase: () => {}, ctx: null, dpr: 1, stage: null,
+  geo: { ox: 0, oy: 0, s: 1 }, best: 0, last: 0, ac: null,
+  input: { down: false, tx: W / 2, space: false, left: false, right: false },
+  raining: false,
+};
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const hexRGB = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function mix(a, b, t) {
+  const A = hexRGB(a), B = hexRGB(b);
+  return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',')})`;
+}
+// green (fresh) -> gold (thirsty) -> red (about to wither)
+function dryColor(d) {
+  return d < 0.5 ? mix(C.green, C.gold, d * 2) : mix(C.gold, C.red, (d - 0.5) * 2);
+}
+function glow(color) {
+  if (glowCache[color]) return glowCache[color];
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const g = cv.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, '#ffffff');
+  grd.addColorStop(0.25, color);
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return (glowCache[color] = cv);
+}
+function rrect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+function readBest() {
+  try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; }
+}
+
+// ---------- audio (created on first input) ----------
+function audio() {
+  if (!G.ac) {
+    try { G.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+  }
+  if (G.ac.state === 'suspended') G.ac.resume();
+  return G.ac;
+}
+function tone(f, dur, type = 'sine', vol = 0.07, slide = 1) {
+  const a = audio();
+  if (!a) return;
+  const t = a.currentTime;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t);
+  o.frequency.exponentialRampToValueAtTime(f * slide, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(a.destination);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function noise(dur, vol) {
+  const a = audio();
+  if (!a) return;
+  const len = Math.floor(a.sampleRate * dur);
+  const buf = a.createBuffer(1, len, a.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = a.createBufferSource(), g = a.createGain();
+  src.buffer = buf; g.gain.value = vol;
+  src.connect(g); g.connect(a.destination); src.start();
+}
+
+// ---------- run state ----------
+function reset() {
+  Object.assign(G, {
+    phase: 'playing', t: 0, score: 0, combo: 0, comboT: 0, lives: 3,
+    water: 12, statik: 0, cloudX: W / 2, bolt: 0, boltX: W / 2, flood: 0,
+    shake: 0, flash: 0, raining: false,
+    plots: Array.from({ length: NP }, (_, i) => ({
+      cx: 37 + i * PITCH, dry: 0.25 + Math.random() * 0.2, peak: 0, bloom: 0,
+    })),
+    parts: [], texts: [], rings: [],
+  });
+  G.input.tx = W / 2;
+}
+
+function burst(x, y, color, n, speed = 150) {
+  for (let i = 0; i < n && G.parts.length < 320; i++) {
+    const a = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.7);
+    G.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 60, life: 0,
+      max: 0.45 + Math.random() * 0.45, color, size: 1.5 + Math.random() * 2.5, g: 260 });
+  }
+}
+function ring(x, y, color) { G.rings.push({ x, y, color, life: 0, max: 0.5 }); }
+function popText(x, y, text, color, size = 16) { G.texts.push({ x, y, text, color, size, life: 0 }); }
+
+function loseLife(text, x) {
+  if (G.phase !== 'playing') return;
+  G.lives--;
+  G.combo = 0;
+  G.shake = 0.6;
+  G.flash = 0.5;
+  popText(clamp(x, 62, W - 62), GY - 90, text, C.red, 20);
+  burst(x, GY - 20, C.red, 22, 200);
+  noise(0.35, 0.18);
+  tone(180, 0.4, 'sawtooth', 0.09, 0.35);
+}
+
+function complete(p) {
+  const bonus = p.peak >= 0.7 ? 2 : 1;
+  const mult = 1 + 0.25 * Math.min(G.combo, 8);
+  const pts = Math.round(100 * bonus * mult);
+  G.score += pts;
+  G.combo++;
+  G.comboT = 6;
+  p.peak = 0;
+  p.bloom = 1;
+  const col = bonus > 1 ? C.gold : C.green;
+  popText(p.cx, GY - 84, `+${pts}${bonus > 1 ? ' PARCHED x2' : ''}`, col, bonus > 1 ? 20 : 16);
+  ring(p.cx, GY - 30, col);
+  burst(p.cx, GY - 30, col, bonus > 1 ? 30 : 16);
+  tone(520 + Math.min(G.combo, 10) * 55, 0.14, 'triangle', 0.07);
+}
+
+function update(dt) {
+  const I = G.input;
+  G.t += dt;
+  const dir = (I.left ? -1 : 0) + (I.right ? 1 : 0);
+  if (dir) { G.cloudX += dir * 280 * dt; I.tx = G.cloudX; }
+  else G.cloudX += (I.tx - G.cloudX) * Math.min(1, dt * 12);
+  G.cloudX = clamp(G.cloudX, CX_MIN, CX_MAX);
+  I.tx = clamp(I.tx, CX_MIN, CX_MAX);
+
+  const raining = I.down || I.space;
+  G.raining = raining;
+
+  // crops dry out; the wither pace climbs with time
+  const grow = 0.035 + Math.min(G.t * 0.0035, 0.1);
+  let under = null;
+  for (const p of G.plots) if (Math.abs(p.cx - G.cloudX) < PITCH / 2) under = p;
+  for (const p of G.plots) {
+    // a plot under active rain does not regrow, so completing it pays once
+    if (!(raining && p === under)) p.dry = Math.min(1, p.dry + grow * dt);
+    p.peak = Math.max(p.peak, p.dry);
+  }
+  if (raining && under && under.dry > 0) {
+    under.dry = Math.max(0, under.dry - 0.55 * dt);
+    if (Math.random() < 0.8) burst(under.cx + (Math.random() - 0.5) * 40, GY - 4, C.cyan, 1, 60);
+    if (under.dry <= 0) complete(under);
+  }
+  for (const p of G.plots) {
+    if (p.dry >= 1) { p.dry = 0.4; p.peak = 0; loseLife('WITHERED', p.cx); }
+  }
+
+  if (G.combo > 0) { G.comboT -= dt; if (G.comboT <= 0) G.combo = 0; }
+
+  // Water fills while raining and drains otherwise; static does the reverse.
+  // Raining for too long floods; idling too long calls a bolt.
+  if (raining) {
+    G.water += 24 * dt;
+    G.statik = Math.max(0, G.statik - 34 * dt);
+  } else {
+    G.water = Math.max(0, G.water - 8 * dt);
+    G.statik += (13 + Math.min(G.t * 0.08, 12)) * dt;
+  }
+  if (G.water >= 100) {
+    G.water = 45; G.flood = 0.8;
+    burst(G.cloudX, CY + 20, C.cyan, 26, 120);
+    loseLife('FLOOD!', G.cloudX);
+  }
+  if (G.statik >= 100) {
+    G.statik = 0; G.bolt = 0.4; G.boltX = G.cloudX;
+    loseLife('BOLT!', G.cloudX);
+  }
+  if (raining && G.phase === 'playing' && Math.random() < 0.5) {
+    G.parts.push({ x: G.cloudX + (Math.random() - 0.5) * 50, y: CY + 20, vx: 0, vy: 260, life: 0, max: 0.35,
+      color: C.cyan, size: 1.2, g: 0 });
+  }
+}
+
+function stepFx(dt) {
+  for (const p of G.parts) { p.life += dt; p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  G.parts = G.parts.filter(p => p.life < p.max);
+  for (const r of G.rings) r.life += dt;
+  G.rings = G.rings.filter(r => r.life < r.max);
+  for (const t of G.texts) t.life += dt;
+  G.texts = G.texts.filter(t => t.life < 1.1);
+  for (const p of G.plots) p.bloom = Math.max(0, p.bloom - dt * 1.5);
+  G.shake = Math.max(0, G.shake - dt * 2);
+  G.flash = Math.max(0, G.flash - dt * 2.5);
+  G.flood = Math.max(0, G.flood - dt);
+  G.bolt = Math.max(0, G.bolt - dt);
+}
+
+// ---------- drawing ----------
+function drawPlot(c, p, t, targeted) {
+  const d = p.dry, col = dryColor(d), x = p.cx - PW / 2;
+  c.fillStyle = '#2a1333';
+  rrect(c, x, GY, PW, 44, 8); c.fill();
+  if (targeted) {
+    c.strokeStyle = 'rgba(57,230,255,0.9)'; c.lineWidth = 2;
+  } else if (d > 0.75) {
+    c.strokeStyle = `rgba(255,79,106,${0.45 + 0.55 * Math.sin(t * 12)})`; c.lineWidth = 3;
+  } else {
+    c.strokeStyle = 'rgba(141,123,255,0.4)'; c.lineWidth = 1.5;
+  }
+  rrect(c, x, GY, PW, 44, 8); c.stroke();
+
+  // dryness bar above the crop
+  c.fillStyle = 'rgba(255,255,255,0.12)'; c.fillRect(x + 4, GY - 54, PW - 8, 5);
+  c.fillStyle = col; c.fillRect(x + 4, GY - 54, (PW - 8) * d, 5);
+  if (d > 0.75 && Math.sin(t * 12) > 0) {
+    c.fillStyle = C.red; c.font = '900 12px Arial'; c.textAlign = 'center';
+    c.fillText('!', p.cx, GY - 60);
+  }
+
+  // plant: stem, droop and leaves
+  const h = 46 - d * 18, droop = d * 14;
+  c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 3; c.lineCap = 'round';
+  c.beginPath(); c.moveTo(p.cx, GY + 2);
+  c.quadraticCurveTo(p.cx, GY - h * 0.6, p.cx + droop, GY - h); c.stroke();
+  for (const side of [-1, 1]) {
+    c.beginPath();
+    c.ellipse(p.cx + side * 11 + droop * 0.4, GY - h * 0.55 - d * 3, 11, 4.5, side * (-0.5 + d * 0.7), 0, Math.PI * 2);
+    c.fill();
+  }
+  if (p.bloom > 0) {
+    const r = 46 * p.bloom;
+    c.globalCompositeOperation = 'lighter'; c.globalAlpha = p.bloom;
+    c.drawImage(glow(C.gold), p.cx - r / 2, GY - h - r / 2, r, r);
+    c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+  }
+}
+
+function drawCloud(c, x, y) {
+  c.globalCompositeOperation = 'lighter'; c.globalAlpha = 0.5;
+  c.drawImage(glow(C.cyan), x - 80, y - 52, 160, 110);
+  c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+  c.fillStyle = C.ice;
+  c.beginPath();
+  c.arc(x - 20, y, 15, 0, Math.PI * 2);
+  c.arc(x, y - 8, 20, 0, Math.PI * 2);
+  c.arc(x + 20, y - 2, 16, 0, Math.PI * 2);
+  c.arc(x + 32, y + 6, 11, 0, Math.PI * 2);
+  c.fill();
+  c.fillStyle = '#7fd6f2';
+  rrect(c, x - 36, y + 4, 72, 12, 6); c.fill();
+}
+
+function drawRain(c, t) {
+  c.strokeStyle = 'rgba(120,220,255,0.7)'; c.lineWidth = 1.6;
+  c.beginPath();
+  const span = GY - CY - 24;
+  for (let i = 0; i < 9; i++) {
+    const x = G.cloudX - 28 + ((i * 7) % 56);
+    const y = CY + 24 + ((i * 53 + t * 260) % span);
+    c.moveTo(x, y); c.lineTo(x - 2, y + 12);
+  }
+  c.stroke();
+}
+
+function drawBolt(c) {
+  const a = G.bolt / 0.4;
+  c.globalCompositeOperation = 'lighter';
+  c.strokeStyle = `rgba(255,216,79,${a})`; c.lineWidth = 4;
+  c.beginPath();
+  let x = G.boltX, y = CY + 14;
+  c.moveTo(x, y);
+  while (y < GY) { y += 28; x += (Math.random() - 0.5) * 30; c.lineTo(x, y); }
+  c.stroke();
+  c.strokeStyle = `rgba(255,255,255,${a})`; c.lineWidth = 1.5; c.stroke();
+  c.globalCompositeOperation = 'source-over';
+}
+
+function drawParts(c) {
+  c.globalCompositeOperation = 'lighter';
+  for (const p of G.parts) {
+    c.globalAlpha = Math.max(0, 1 - p.life / p.max);
+    const r = p.size * 3;
+    c.drawImage(glow(p.color), p.x - r, p.y - r, r * 2, r * 2);
+  }
+  c.globalAlpha = 1;
+  c.globalCompositeOperation = 'source-over';
+  for (const r of G.rings) {
+    c.globalAlpha = 1 - r.life / r.max;
+    c.strokeStyle = r.color; c.lineWidth = 2;
+    c.beginPath(); c.arc(r.x, r.y, 6 + (r.life / r.max) * 40, 0, Math.PI * 2); c.stroke();
+  }
+  c.globalAlpha = 1;
+  c.textAlign = 'center';
+  for (const t of G.texts) {
+    c.globalAlpha = Math.max(0, 1 - t.life / 1.1);
+    c.font = `900 ${t.size}px "Segoe UI", Arial`;
+    const y = t.y - t.life * 36;
+    c.strokeStyle = 'rgba(5,3,26,0.85)'; c.lineWidth = 4; c.strokeText(t.text, t.x, y);
+    c.fillStyle = t.color; c.fillText(t.text, t.x, y);
+  }
+  c.globalAlpha = 1;
+}
+
+function meter(c, y, label, v, color, hot) {
+  c.textAlign = 'left';
+  c.font = '800 10px Arial';
+  c.fillStyle = 'rgba(230,249,255,0.75)';
+  c.fillText(label, 16, y - 4);
+  c.fillStyle = 'rgba(255,255,255,0.08)'; c.fillRect(16, y, 343, 9);
+  const flashing = hot && Math.sin(G.t * 14) > 0;
+  c.fillStyle = flashing ? C.red : color;
+  c.fillRect(16, y, 343 * clamp(v, 0, 100) / 100, 9);
+  c.strokeStyle = 'rgba(230,249,255,0.25)'; c.lineWidth = 1; c.strokeRect(16.5, y + 0.5, 342, 8);
+}
+
+function drawHUD(c) {
+  c.textBaseline = 'alphabetic';
+  c.textAlign = 'center';
+  c.font = '900 34px "Segoe UI", Arial';
+  c.fillStyle = C.gold;
+  c.shadowColor = 'rgba(255,216,79,0.6)'; c.shadowBlur = 10;
+  c.fillText(String(G.score), W / 2, 44);
+  c.shadowBlur = 0;
+
+  c.textAlign = 'left';
+  c.font = '700 10px Arial';
+  c.fillStyle = 'rgba(230,249,255,0.6)';
+  c.fillText(`BEST ${Math.max(G.best, G.score)}`, 16, 22);
+  c.textAlign = 'right';
+  if (G.combo > 0) {
+    c.fillStyle = C.gold; c.font = '800 11px Arial';
+    c.fillText(`COMBO ${G.combo} · x${(1 + 0.25 * Math.min(G.combo, 8)).toFixed(2)}`, 359, 44);
+  }
+  for (let i = 0; i < 3; i++) {
+    const x = 359 - i * 18;
+    c.beginPath(); c.arc(x - 6, 20, 5.5, 0, Math.PI * 2);
+    c.fillStyle = i < G.lives ? C.pink : 'rgba(255,79,216,0.15)'; c.fill();
+  }
+
+  meter(c, 66, 'WATER', G.water, C.cyan, G.water >= 80);
+  meter(c, 90, 'STATIC', G.statik, C.gold, G.statik >= 80);
+
+  c.textAlign = 'center';
+  c.font = '800 12px Arial';
+  let msg = null, col = C.ice;
+  if (G.water >= 80) { msg = 'FLOOD RISK: stop raining to drain'; col = C.red; }
+  else if (G.statik >= 80) { msg = 'STATIC BUILDING: rain to ground it'; col = C.red; }
+  else if (G.t < 20) { msg = 'DRAG to move  ·  HOLD to rain on the thirstiest crop'; }
+  if (msg) { c.fillStyle = col; c.globalAlpha = 0.85; c.fillText(msg, W / 2, 648); c.globalAlpha = 1; }
+}
+
+function draw() {
+  const c = G.ctx, t = G.t || 0;
+  c.setTransform(G.dpr, 0, 0, G.dpr, 0, 0);
+  c.globalCompositeOperation = 'source-over';
+  c.globalAlpha = 1;
+  c.save();
+  const sh = G.shake * 12;
+  c.translate((Math.random() - 0.5) * sh, (Math.random() - 0.5) * sh);
+
+  const bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#070320'); bg.addColorStop(0.65, '#170a3a'); bg.addColorStop(1, '#2b0c3a');
+  c.fillStyle = bg; c.fillRect(-20, -20, W + 40, H + 40);
+  for (const s of STARS) {
+    c.globalAlpha = 0.25 + 0.35 * Math.sin(t * 1.7 + s.p);
+    c.fillStyle = '#bfefff'; c.fillRect(s.x, s.y, s.r, s.r);
+  }
+  c.globalAlpha = 1;
+
+  const gg = c.createLinearGradient(0, GY + 44, 0, H);
+  gg.addColorStop(0, '#1a0b2e'); gg.addColorStop(1, '#07030f');
+  c.fillStyle = gg; c.fillRect(-20, GY + 44, W + 40, H - GY);
+  c.fillStyle = 'rgba(255,79,216,0.7)'; c.fillRect(0, GY + 44, W, 2);
+
+  const raining = G.phase === 'playing' && G.raining;
+  let target = null;
+  for (const p of G.plots) if (Math.abs(p.cx - G.cloudX) < PITCH / 2) target = p;
+  for (const p of G.plots) drawPlot(c, p, t, raining && p === target);
+
+  if (raining) drawRain(c, t);
+  drawCloud(c, G.cloudX, CY);
+  if (G.bolt > 0) drawBolt(c);
+  drawParts(c);
+  c.restore();
+
+  if (G.phase !== 'menu') drawHUD(c);
+  if (G.flash > 0) { c.fillStyle = `rgba(255,79,106,${G.flash * 0.25})`; c.fillRect(0, 0, W, H); }
+  if (G.flood > 0) { c.fillStyle = `rgba(57,230,255,${G.flood * 0.2})`; c.fillRect(0, GY, W, H - GY); }
+}
+
+// ---------- test contract + read-only state for bots ----------
+function publish() {
+  const { ox, oy, s } = G.geo;
+  const px = x => ox + x * s, py = y => oy + y * s;
+  window.__game = {
+    phase: G.phase,
+    score: G.score,
+    best: Math.max(G.best, G.score),
+    lives: G.lives,
+    combo: G.combo,
+    raining: G.phase === 'playing' && G.raining,
+    meters: { water: Math.round(G.water), statik: Math.round(G.statik) },
+    cloud: { x: px(G.cloudX), y: py(CY) },
+    plots: G.plots.map(p => ({ cx: px(p.cx), cy: py(GY + 22), w: PW * s, h: 44 * s, dry: +p.dry.toFixed(3) })),
+  };
+}
+
+// ---------- loop ----------
+function frame(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - G.last) / 1000));
+  G.last = now;
+  if (G.phase === 'playing') {
+    update(dt);
+    if (G.lives <= 0) finish();
+  }
+  stepFx(dt);
+  draw();
+  publish();
+  requestAnimationFrame(frame);
+}
+
+function finish() {
+  const prev = G.best;
+  G.phase = 'over';
+  G.best = Math.max(prev, G.score);
+  try { localStorage.setItem(BEST_KEY, String(G.best)); } catch (e) {}
+  tone(160, 0.7, 'sawtooth', 0.08, 0.4);
+  G.onPhase({ phase: 'over', score: G.score, best: G.best, newBest: G.score > 0 && G.score > prev });
+}
+
+function startRun() {
+  audio();
+  reset();
+  G.best = readBest();
+  G.onPhase({ phase: 'playing' });
+}
+
+function resize() {
+  const s = Math.min(window.innerWidth / W, window.innerHeight / H);
+  const ox = (window.innerWidth - W * s) / 2, oy = (window.innerHeight - H * s) / 2;
+  G.geo = { ox, oy, s };
+  G.stage.style.left = ox + 'px';
+  G.stage.style.top = oy + 'px';
+  G.stage.style.transform = `scale(${s})`;
+}
+
+function mount(canvas, stage) {
+  G.ctx = canvas.getContext('2d');
+  G.dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = W * G.dpr;
+  canvas.height = H * G.dpr;
+  G.stage = stage;
+  G.best = readBest();
+  reset();
+  G.phase = 'menu';
+  G.last = performance.now();
+  resize();
+  window.addEventListener('resize', resize);
+
+  const local = e => (e.clientX - G.geo.ox) / G.geo.s;
+  window.addEventListener('pointerdown', e => {
+    audio();
+    if (G.phase === 'playing') { G.input.down = true; G.input.tx = clamp(local(e), CX_MIN, CX_MAX); }
+  });
+  window.addEventListener('pointermove', e => {
+    if (G.phase === 'playing') G.input.tx = clamp(local(e), CX_MIN, CX_MAX);
+  });
+  const release = () => { G.input.down = false; };
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+  window.addEventListener('blur', () => { G.input.down = false; G.input.space = false; G.input.left = false; G.input.right = false; });
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space' && G.phase === 'playing') { e.preventDefault(); G.input.space = true; }
+    if (e.code === 'ArrowLeft') { G.input.left = true; if (G.phase === 'playing') e.preventDefault(); }
+    if (e.code === 'ArrowRight') { G.input.right = true; if (G.phase === 'playing') e.preventDefault(); }
+  });
+  window.addEventListener('keyup', e => {
+    if (e.code === 'Space') G.input.space = false;
+    if (e.code === 'ArrowLeft') G.input.left = false;
+    if (e.code === 'ArrowRight') G.input.right = false;
+  });
+
+  publish();
+  requestAnimationFrame(frame);
+}
+
+function App() {
+  const stageRef = React.useRef(null);
+  const canvasRef = React.useRef(null);
+  const [ui, setUi] = React.useState({ phase: 'menu', score: 0, best: readBest(), newBest: false });
+  React.useEffect(() => {
+    G.onPhase = info => setUi(prev => ({ ...prev, ...info }));
+    mount(canvasRef.current, stageRef.current);
+  }, []);
+
+  return (
+    <div className="stage" ref={stageRef}>
+      <canvas ref={canvasRef} />
+      {ui.phase === 'menu' && (
+        <div className="overlay"><div className="card">
+          <h1 className="title">CLOUD KEEPER</h1>
+          <p className="sub">Drag to move, hold to rain on the thirstiest crop. Keep Water and Static out of the red.</p>
+          <button className="btn" data-testid="start-btn" onClick={startRun}>START</button>
+          <div className="best-line">BEST {ui.best}</div>
+        </div></div>
+      )}
+      {ui.phase === 'over' && (
+        <div className="overlay"><div className="card">
+          <h1 className="title">CROPS LOST</h1>
+          <div className="big">{ui.score}</div>
+          <div className="label">SCORE</div>
+          {ui.newBest && <div className="newbest">NEW BEST</div>}
+          <div className="best-line">BEST {ui.best}</div>
+          <button className="btn" data-testid="start-btn" onClick={startRun}>PLAY AGAIN</button>
+        </div></div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
