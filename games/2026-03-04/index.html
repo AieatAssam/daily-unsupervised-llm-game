@@ -94,6 +94,9 @@
       var canvasRef = useRef(null);
       var G = useRef(null);   // mutable game state (null = showing menu)
       var rafRef = useRef(null);
+      var pubRef = useRef('menu');
+      var pubState = React.useState('menu');
+      var pub = pubState[0], setPub = pubState[1];
       var lastTouchRef = useRef(0);  // timestamp of last touchstart, used to swallow ghost clicks
 
       // Initialize a fresh game
@@ -142,6 +145,7 @@
           var hs = Math.max(g.hs, g.score);
           g.hs = hs;
           localStorage.setItem(HS_KEY, String(hs));
+          localStorage.setItem('arcade.2026-03-04.best', String(hs));
           sndOver();
           return;
         }
@@ -193,6 +197,7 @@
         if (g.score > g.hs) {
           g.hs = g.score;
           localStorage.setItem(HS_KEY, String(g.score));
+          localStorage.setItem('arcade.2026-03-04.best', String(g.score));
         }
 
         // Next moving platform
@@ -216,7 +221,6 @@
       // Handle any input (click, tap, keyboard)
       function handleInput(e) {
         if (e && e.type === 'touchstart') {
-          e.preventDefault();
           lastTouchRef.current = Date.now();
         } else if (e && e.type === 'click') {
           // Suppress ghost click that browsers synthesize ~300ms after touchstart
@@ -234,6 +238,13 @@
         var last = 0;
 
         function loop(ts) {
+          var gg = G.current;
+          var ph = !gg ? 'menu' : gg.phase === 'gameover' ? 'over' : 'playing';
+          window.__game = { phase: ph, score: gg ? gg.score : 0,
+            mov: gg && gg.mov ? { x: gg.mov.wx, w: gg.mov.w } : null,
+            top: gg && gg.stack.length ? { x: gg.stack[gg.stack.length - 1].wx, w: gg.stack[gg.stack.length - 1].w } : null,
+            locked: !!(gg && gg.locked) };
+          if (ph !== pubRef.current) { pubRef.current = ph; setPub(ph); }
           var dt = Math.min((ts - last) / 16.667, 3);
           last = ts;
           update(dt);
@@ -549,6 +560,17 @@
             id="game-canvas"
             style={{ display: 'block' }}
           />
+          {pub !== 'playing' && (
+            <button data-testid="start-btn"
+              onClick={function(e) { e.stopPropagation(); newGame(); }}
+              onTouchStart={function(e) { e.stopPropagation(); }}
+              style={{ position: 'absolute', left: '50%', bottom: '8%', transform: 'translateX(-50%)', zIndex: 5,
+                minWidth: 150, minHeight: 48, padding: '10px 24px', font: 'bold 18px Courier New, monospace',
+                color: '#00ffff', background: 'rgba(0,30,40,0.9)', border: '2px solid #00ffff',
+                borderRadius: 8, cursor: 'pointer', boxShadow: '0 0 14px #00ffff' }}>
+              {pub === 'menu' ? 'START' : 'PLAY AGAIN'}
+            </button>
+          )}
         </div>
       );
     }

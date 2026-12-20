@@ -1,77 +1,57 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-08 Neon Maze', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-08/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const WALL = { up: 1, down: 2, right: 4, left: 8 };
+const DIRS = [['up', 0, -1], ['down', 0, 1], ['right', 1, 0], ['left', -1, 0]];
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-    expect(body.length).toBeGreaterThan(0);
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot   = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Start game then send rapid key presses
-    await page.click('body');
-    await page.waitForTimeout(300);
-    for (let i = 0; i < 15; i++) {
-      const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-      await page.keyboard.press(keys[i % 4]);
-      await page.waitForTimeout(30);
+// BFS over the maze to the nearest orb, treating cells next to hunters as blocked.
+function nextMove(g) {
+  const { maze, cols, rows, player, orbs, enemies } = g;
+  const danger = new Set();
+  for (const e of enemies) {
+    danger.add(`${e.col},${e.row}`);
+    for (const [, dc, dr] of DIRS) danger.add(`${e.col + dc},${e.row + dr}`);
+  }
+  const orbSet = new Set(orbs.map(o => `${o.col},${o.row}`));
+  for (const avoid of [true, false]) {
+    const seen = new Set([`${player.col},${player.row}`]);
+    const q = [{ c: player.col, r: player.row, first: null }];
+    while (q.length) {
+      const { c, r, first } = q.shift();
+      if (first && orbSet.has(`${c},${r}`)) return first;
+      for (const [d, dc, dr] of DIRS) {
+        if (maze[r][c] & WALL[d]) continue;
+        const nc = c + dc, nr = r + dr, k = `${nc},${nr}`;
+        if (nc < 0 || nc >= cols || nr < 0 || nr >= rows || seen.has(k)) continue;
+        if (avoid && danger.has(k)) continue;
+        seen.add(k);
+        q.push({ c: nc, r: nr, first: first || d });
+      }
     }
+  }
+  return null;
+}
 
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.waitForTimeout(500);
-
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('neonMaze')
-      )
-    );
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-03-08',
+  // Skilled play: path to the nearest orb through the maze, steering clear of hunters.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const d = g.player.moving ? null : nextMove(g);
+      if (!d) { await page.waitForTimeout(30); continue; }
+      if (mobile) {
+        const dx = d === 'left' ? -40 : d === 'right' ? 40 : 0, dy = d === 'up' ? -40 : d === 'down' ? 40 : 0;
+        await page.mouse.move(180, 330);
+        await page.mouse.down();
+        await page.mouse.move(180 + dx, 330 + dy, { steps: 2 });
+        await page.mouse.up();
+      } else {
+        await page.keyboard.press({ up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' }[d]);
+      }
+      await page.waitForTimeout(90);
+    }
+  },
+  // Losing needs no input: hunters close in on an idle player.
 });

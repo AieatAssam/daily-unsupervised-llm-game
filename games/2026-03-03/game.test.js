@@ -1,88 +1,20 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-03 Radial Blast', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-03/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-
-    // Canvas should be present
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click to start the game from start screen
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    // Canvas renders and React root is present
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot   = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Start the game
-    await page.click('body');
-    await page.waitForTimeout(200);
-
-    // Rapid clicks (aiming and shooting)
-    for (let i = 0; i < 10; i++) {
-      await page.mouse.move(300 + i * 20, 200 + i * 10);
-      await page.mouse.click(300 + i * 20, 200 + i * 10);
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-03-03',
+  // Skilled play: aim at the enemy closest to the core and fire.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const e = [...g.enemies].sort((a, b) =>
+        Math.hypot(a.x - g.core.x, a.y - g.core.y) - Math.hypot(b.x - g.core.x, b.y - g.core.y))[0];
+      if (!e) { await page.waitForTimeout(50); continue; }
+      if (mobile) await page.touchscreen.tap(e.x, e.y);
+      else { await page.mouse.move(e.x, e.y); await page.mouse.click(e.x, e.y); }
+      await page.waitForTimeout(90);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Click to interact (tap requires hasTouch context; click works on all browsers)
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-
-    // Canvas should still render
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Click to start the game (which initialises localStorage)
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('radial')
-      )
-    );
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: enemies reach the core.
 });

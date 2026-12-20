@@ -1,94 +1,40 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-02-27 Chain Burst', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-02-27/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Simulate the chain from each bubble (reach ~3.5r + 0.6r of the neighbour); pick the biggest/smallest.
+const pick = (bubbles, best) => {
+  const reach = (a, o) => Math.hypot(a.x - o.x, a.y - o.y) < a.r * 3.5 * 0.85 + o.r * 0.6;
+  let pickB = null, pickN = best ? -1 : 1e9;
+  for (const b of bubbles) {
+    const seen = new Set([b]), q = [b];
+    while (q.length) { const a = q.pop(); for (const o of bubbles) if (!seen.has(o) && reach(a, o)) { seen.add(o); q.push(o); } }
+    if (best ? seen.size > pickN : seen.size < pickN) { pickN = seen.size; pickB = b; }
+  }
+  return pickB;
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+const click = (page, mobile, b) => (mobile ? page.touchscreen.tap(b.x, b.y) : page.mouse.click(b.x, b.y));
 
-  test('game renders core elements', async ({ page }) => {
-    // Canvas should be present and game text visible
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-    const bodyContent = await page.textContent('body');
-    expect(bodyContent).toBeTruthy();
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.waitForTimeout(1000);
-    // Click to start the game from start screen
-    await page.click('canvas');
-    await page.waitForTimeout(800);
-    // Canvas should still be present and interactive
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Start game
-    await page.click('canvas');
-    await page.waitForTimeout(300);
-
-    // Rapid clicks across the canvas
-    for (let i = 0; i < 10; i++) {
-      const x = 100 + i * 60;
-      const y = 200 + (i % 3) * 100;
-      await page.mouse.click(x, y);
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-02-27',
+  // Skilled play: detonate the densest cluster; tap through result screens.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      if (g.canClick && g.bubbles.length) await click(page, mobile, pick(g.bubbles, true));
+      else if (!g.canClick) await page.mouse.click(5, 5); // advance past a passed-level result screen
+      await page.waitForTimeout(500);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Click/touch interaction
-    await page.click('canvas');
-    await page.waitForTimeout(800);
-
-    expect(errors).toHaveLength(0);
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Give page time to fully initialise (localStorage key seeded in <head>)
-    await page.waitForTimeout(500);
-
-    // Click to start the game, triggering any deferred init code
-    await page.click('canvas');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    // chainBurstHighScore key should be set on game load
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing: set off the most isolated bubble each level until a chain falls short.
+  lose: async page => {
+    for (let i = 0; i < 60; i++) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase === 'over') return;
+      if (g.canClick && g.bubbles.length) await page.mouse.click(...Object.values(pick(g.bubbles, false)));
+      else await page.mouse.click(5, 5);
+      await page.waitForTimeout(600);
+    }
+  },
 });

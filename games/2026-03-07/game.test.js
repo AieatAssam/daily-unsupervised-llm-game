@@ -1,79 +1,44 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-07 Mind Flash', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-07/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Canvas-based game — canvas must be present
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click somewhere on the canvas (may or may not hit the Play button)
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot   = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Rapid clicks should never crash the game
-    for (let i = 0; i < 12; i++) {
-      await page.click('body');
-      await page.waitForTimeout(40);
+defineGameSuite({
+  id: '2026-03-07',
+  // Skilled play: watch the flashing sequence, record it, then repeat it.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 15000;
+    let seq = [], last = -1;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      if (g.step === 'showing') {
+        if (g.lit >= 0 && last < 0) seq.push(g.lit);
+        last = g.lit;
+        await page.waitForTimeout(15);
+      } else if (g.step === 'input') {
+        for (const i of seq) {
+          const { x, y } = g.tiles[i];
+          if (mobile) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y);
+          await page.waitForTimeout(60);
+        }
+        seq = []; last = -1;
+        await page.waitForTimeout(100);
+      } else {
+        seq = []; last = -1; // success/fail: a fresh sequence follows
+        await page.waitForTimeout(50);
+      }
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Canvas should scale to mobile
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // mindFlash_highScore is written on page load
-    await page.waitForTimeout(500);
-
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      )
-    );
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing: tap wrong tiles in the input phase until lives run out.
+  lose: async page => {
+    const end = Date.now() + 60000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase === 'over') return;
+      if (g.step === 'input') {
+        // the sequence is random, so guessing one tile fails soon enough
+        const { x, y } = g.tiles[Math.floor(Math.random() * 9)];
+        await page.mouse.click(x, y);
+      }
+      await page.waitForTimeout(200);
+    }
+  },
 });

@@ -124,6 +124,9 @@
       const gsRef     = useRef(null);
       const keysRef   = useRef({ left: false, right: false });
       const animRef   = useRef(null);
+      const pubRef    = useRef('menu');
+      const startRef  = useRef(() => {});
+      const [pub, setPub] = useState('menu');
 
       // Ensure localStorage key exists so tests can detect it
       useEffect(() => {
@@ -403,6 +406,7 @@
             if (gs.score > gs.highScore) {
               gs.highScore = gs.score;
               localStorage.setItem(LS_KEY, gs.highScore.toString());
+              localStorage.setItem('arcade.2026-03-09.best', gs.highScore.toString());
             }
 
             if (gs.balls <= 0) {
@@ -667,6 +671,11 @@
 
         // ── Game Loop ──
         function loop() {
+          { const q = gsRef.current;
+            const ph = q.phase === 'attract' ? 'menu' : q.phase === 'gameOver' ? 'over' : 'playing';
+            window.__game = { phase: ph, score: q.score, step: q.phase, balls: q.balls,
+              ball: { x: q.ball.x, y: q.ball.y, vx: q.ball.vx, vy: q.ball.vy, active: q.ball.active } };
+            if (ph !== pubRef.current) { pubRef.current = ph; setPub(ph); } }
           update(gsRef.current);
           draw(gsRef.current);
           animRef.current = requestAnimationFrame(loop);
@@ -680,6 +689,7 @@
           else if (gs.phase === 'ballLost') nextBall(gs);
         }
 
+        startRef.current = handleAction;
         function onKeyDown(e) {
           if (['ArrowLeft', 'a', 'A'].includes(e.key))  { keysRef.current.left  = true;  e.preventDefault(); }
           if (['ArrowRight', 'd', 'D'].includes(e.key)) { keysRef.current.right = true;  e.preventDefault(); }
@@ -747,7 +757,16 @@
 
       return (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0 }}>
-          <canvas ref={canvasRef} style={{ display: 'block', cursor: 'default' }} />
+          <canvas ref={canvasRef} style={{ display: 'block', cursor: 'default', touchAction: 'none' }} />
+          {pub !== 'playing' && (
+            <button data-testid="start-btn" onClick={() => startRef.current()}
+              style={{ position: 'fixed', left: '50%', top: '62%', transform: 'translateX(-50%)', zIndex: 5,
+                minWidth: 150, minHeight: 48, padding: '10px 24px', font: 'bold 18px monospace',
+                color: '#00ffff', background: 'rgba(0,20,40,0.92)', border: '2px solid #00ffff',
+                borderRadius: 8, cursor: 'pointer', boxShadow: '0 0 14px #00ffff' }}>
+              {pub === 'menu' ? 'START' : 'PLAY AGAIN'}
+            </button>
+          )}
 
           {/* Mobile flipper buttons */}
           <div style={{
@@ -762,7 +781,7 @@
               { label: 'RIGHT ➡', col: '#ff00ff', key: 'right' },
             ].map(({ label, col, key }) => (
               <button
-                key={key}
+                key={key} data-testid={key + '-btn'}
                 onTouchStart={e => { e.preventDefault(); keysRef.current[key] = true; }}
                 onTouchEnd={e   => { e.preventDefault(); keysRef.current[key] = false; }}
                 onMouseDown={() => keysRef.current[key] = true}

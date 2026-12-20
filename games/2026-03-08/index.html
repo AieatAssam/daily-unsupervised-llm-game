@@ -188,6 +188,8 @@
       const canvasRef = useRef(null);
       const rafRef    = useRef(null);
       const lastRef   = useRef(0);
+      const pubRef    = useRef('menu');
+      const [pub, setPub] = React.useState('menu');
 
       const g = useRef({
         phase: MENU,
@@ -365,7 +367,7 @@
           const multi = g.activePowers[PWR_DOUBLE] > 0 ? 2 : 1;
           const pts = 10 * g.combo * multi;
           g.score += pts;
-          if (g.score > g.hs) { g.hs = g.score; localStorage.setItem(HS_KEY, g.hs); }
+          if (g.score > g.hs) { g.hs = g.score; { localStorage.setItem(HS_KEY, g.hs); localStorage.setItem('arcade.2026-03-08.best', String(g.hs)); } }
           spark(x, y, '#ffee00', 6);
           const comboLabel = g.combo > 1 ? `×${g.combo}` : '';
           const multiLabel = multi > 1 ? ' ×2!' : '';
@@ -391,7 +393,7 @@
         if (g.orbs.every(o => o.done)) {
           const bonus = 120 * g.level;
           g.score += bonus;
-          if (g.score > g.hs) { g.hs = g.score; localStorage.setItem(HS_KEY, g.hs); }
+          if (g.score > g.hs) { g.hs = g.score; { localStorage.setItem(HS_KEY, g.hs); localStorage.setItem('arcade.2026-03-08.best', String(g.hs)); } }
           g.msg = `LEVEL ${g.level} CLEAR!  +${bonus}`;
           g.msgT = 1600;
           g.phase = 'complete';
@@ -970,35 +972,13 @@
           else if (k === 'arrowright' || k === 'd') movePlayer(1,  0);
         };
 
-        const onTouchStart = (e) => {
-          e.preventDefault();
-          g.touchX = e.touches[0].clientX;
-          g.touchY = e.touches[0].clientY;
-        };
+        const onPointerDown = (e) => { g.touchX = e.clientX; g.touchY = e.clientY; };
 
-        const onTouchEnd = (e) => {
-          e.preventDefault();
-          if (g.phase === MENU || g.phase === OVER) { startGame(); return; }
+        const onPointerUp = (e) => {
           if (g.phase !== PLAYING) return;
-          const touch = e.changedTouches[0];
-          const dx = touch.clientX - g.touchX;
-          const dy = touch.clientY - g.touchY;
-          // Tap (not a swipe) — check if it hit a power-up button
-          if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
-            const rect = canvas.getBoundingClientRect();
-            const scaleX = GW / rect.width;
-            const scaleY = GH / rect.height;
-            const cx = (touch.clientX - rect.left) * scaleX;
-            const cy = (touch.clientY - rect.top)  * scaleY;
-            for (const type of PWR_TYPES) {
-              const b = pwrButtonRects[type];
-              if (b && cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
-                activatePowerUp(type);
-                return;
-              }
-            }
-            return;
-          }
+          const dx = e.clientX - g.touchX;
+          const dy = e.clientY - g.touchY;
+          if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return; // a tap: handled by click
           if (Math.abs(dx) > Math.abs(dy)) movePlayer(dx > 0 ? 1 : -1, 0);
           else                              movePlayer(0, dy > 0 ? 1 : -1);
         };
@@ -1024,13 +1004,21 @@
         };
 
         window.addEventListener('keydown', onKey);
-        canvas.addEventListener('touchstart', onTouchStart, { passive: false });
-        canvas.addEventListener('touchend',   onTouchEnd,   { passive: false });
+        canvas.addEventListener('pointerdown', onPointerDown);
+        canvas.addEventListener('pointerup',   onPointerUp);
         canvas.addEventListener('click',      onClick);
 
         const loop = (t) => {
           const dt = Math.min(t - lastRef.current, 50);
           lastRef.current = t;
+          { const r = canvas.getBoundingClientRect();
+            const ph = g.phase === MENU ? 'menu' : g.phase === OVER ? 'over' : 'playing';
+            window.__game = { phase: ph, score: g.score, cols: COLS, rows: ROWS, maze: g.maze,
+              player: { col: g.player.col, row: g.player.row, moving: g.player.moving },
+              orbs: g.orbs.filter(o => !o.done).map(o => ({ col: o.col, row: o.row })),
+              enemies: g.enemies.map(e => ({ col: e.col, row: e.row })),
+              frozen: g.hunterStunT > 0 };
+            if (ph !== pubRef.current) { pubRef.current = ph; setPub(ph); } }
           update(dt);
           draw(ctx, t);
           rafRef.current = requestAnimationFrame(loop);
@@ -1041,19 +1029,30 @@
         return () => {
           cancelAnimationFrame(rafRef.current);
           window.removeEventListener('keydown', onKey);
-          canvas.removeEventListener('touchstart', onTouchStart);
-          canvas.removeEventListener('touchend',   onTouchEnd);
+          canvas.removeEventListener('pointerdown', onPointerDown);
+          canvas.removeEventListener('pointerup',   onPointerUp);
           canvas.removeEventListener('click',      onClick);
         };
       }, []);
 
       return (
+        <React.Fragment>
         <canvas
           ref={canvasRef}
           width={GW}
           height={GH}
           style={{ display: 'block', touchAction: 'none', cursor: 'default' }}
         />
+        {pub !== 'playing' && (
+          <button data-testid="start-btn" onClick={() => startGame()}
+            style={{ position: 'fixed', left: '50%', bottom: '6%', transform: 'translateX(-50%)', zIndex: 5,
+              minWidth: 150, minHeight: 48, padding: '10px 24px', font: 'bold 18px monospace',
+              color: '#00ff88', background: 'rgba(0,30,20,0.9)', border: '2px solid #00ff88',
+              borderRadius: 8, cursor: 'pointer', boxShadow: '0 0 14px #00ff88' }}>
+            {pub === 'menu' ? 'START' : 'PLAY AGAIN'}
+          </button>
+        )}
+        </React.Fragment>
       );
     }
 
