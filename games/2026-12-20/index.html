@@ -1,0 +1,515 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Stake Wire</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #060418; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { position: fixed; inset: 0; }
+  .stage {
+    position: absolute; left: 0; top: 0; width: 375px; height: 667px;
+    transform-origin: 0 0; touch-action: none;
+  }
+  canvas { position: absolute; left: 0; top: 0; width: 375px; height: 667px; display: block; touch-action: none; }
+  .overlay {
+    position: absolute; inset: 0; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 45%, rgba(6,4,24,0.2), rgba(6,4,24,0.85));
+  }
+  .card {
+    pointer-events: auto;
+    width: 300px; text-align: center; color: #e6f9ff;
+    padding: 22px 18px 24px; border-radius: 18px;
+    background: rgba(12,8,38,0.92);
+    border: 1px solid rgba(255,216,79,0.45);
+    box-shadow: 0 0 28px rgba(255,216,79,0.18), inset 0 0 22px rgba(57,230,255,0.08);
+  }
+  .title {
+    font-size: 30px; font-weight: 900; letter-spacing: 2px; margin: 0 0 8px;
+    color: #ffe68a; text-shadow: 0 0 14px rgba(255,216,79,0.8);
+  }
+  .sub { font-size: 14px; line-height: 1.45; opacity: 0.92; margin: 8px 0 16px; }
+  .big { font-size: 48px; font-weight: 900; line-height: 1; color: #ffd84f; text-shadow: 0 0 14px rgba(255,216,79,0.7); }
+  .label { font-size: 12px; letter-spacing: 2px; opacity: 0.7; margin-top: 6px; }
+  .newbest { margin-top: 10px; font-size: 14px; font-weight: 900; letter-spacing: 2px; color: #39ff8a; text-shadow: 0 0 10px rgba(57,255,138,0.8); }
+  .best-line { font-size: 13px; opacity: 0.75; margin: 12px 0 16px; letter-spacing: 1px; }
+  .btn {
+    min-width: 180px; min-height: 48px; padding: 12px 28px;
+    font-size: 18px; font-weight: 800; color: #060418; letter-spacing: 1px;
+    border: 0; border-radius: 999px; cursor: pointer;
+    background: linear-gradient(90deg, #ffd84f, #ff9a3c, #ff4fd8);
+    background-size: 200% 100%;
+    box-shadow: 0 0 18px rgba(255,216,79,0.5);
+    animation: shift 3s linear infinite;
+  }
+  @keyframes shift { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const W = 375, H = 667;
+const TY = 330;            // trace line (screen y)
+const SX = 90;            // spark screen x
+const Z = 0.5;            // world -> screen scale along the board (shows far ahead)
+const EXT = 1.7;          // while held, the tip grows this many times faster than the spark moves
+const GAP0 = 480;         // world lead of the tip over the spark at start and after a fall
+const BEST_KEY = 'arcade.2026-12-20.best';
+const C = { cyan: '#39e6ff', gold: '#ffd84f', pink: '#ff4fd8', green: '#39ff8a', red: '#ff4f6a', violet: '#8d7bff', ice: '#e6fbff' };
+const glowCache = {};
+
+const G = {
+  phase: 'menu', onPhase: () => {}, ctx: null, dpr: 1, stage: null,
+  geo: { ox: 0, oy: 0, s: 1 }, best: 0, last: 0, ac: null,
+  held: false, score: 0, lives: 3, t: 0,
+  sp: 0, hx: GAP0, heat: 0, locked: false,
+  pot: 0, run: 0, chips: [], nextChip: 200,
+  pts: [], msgs: [], flash: 0, shake: 0,
+};
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const sx = wx => SX + (wx - G.sp) * Z;
+function glow(color) {
+  if (glowCache[color]) return glowCache[color];
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 64;
+  const g = cv.getContext('2d');
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, '#ffffff');
+  grd.addColorStop(0.25, color);
+  grd.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return (glowCache[color] = cv);
+}
+function rrect(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+function readBest() {
+  try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; }
+}
+
+// ---------- audio (created on first input) ----------
+function audio() {
+  if (!G.ac) {
+    try { G.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; }
+  }
+  if (G.ac.state === 'suspended') G.ac.resume();
+  return G.ac;
+}
+function tone(f, dur, type = 'sine', vol = 0.07, slide = 1) {
+  const a = audio();
+  if (!a) return;
+  const t = a.currentTime;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f, t);
+  o.frequency.exponentialRampToValueAtTime(f * slide, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(a.destination);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function noise(dur, vol) {
+  const a = audio();
+  if (!a) return;
+  const len = Math.floor(a.sampleRate * dur);
+  const buf = a.createBuffer(1, len, a.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = a.createBufferSource(), g = a.createGain();
+  src.buffer = buf; g.gain.value = vol;
+  src.connect(g); g.connect(a.destination);
+  src.start();
+}
+
+// ---------- effects ----------
+function burst(x, y, col, n, speed) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.7);
+    G.pts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 + Math.random() * 0.4, max: 0.9, col, s: 2 + Math.random() * 3 });
+  }
+}
+function msg(text, col) { G.msgs.push({ text, col, life: 1.2, y: 0 }); }
+
+// ---------- rules ----------
+function reset() {
+  G.t = 0; G.score = 0; G.lives = 3;
+  G.sp = 0; G.hx = GAP0; G.heat = 0; G.locked = false; G.held = false;
+  G.pot = 0; G.run = 0;
+  G.chips = []; G.nextChip = 200;
+  G.pts = []; G.msgs = []; G.flash = 0; G.shake = 0;
+}
+function ensureChips() {
+  while (G.nextChip < G.hx + 600) {
+    const bad = G.t > 12 && G.nextChip > G.sp + 260 && Math.random() < 0.2;
+    G.chips.push({ x: G.nextChip, bad, got: false });
+    G.nextChip += 75 + Math.random() * 80;
+  }
+  G.chips = G.chips.filter(c => c.x > G.sp - 200);
+}
+function overheat(why) {
+  G.locked = true; G.heat = 1;
+  G.pot = 0; G.run = 0;
+  G.flash = 1; G.shake = 10;
+  burst(sx(G.hx), TY, C.pink, 26, 260);
+  msg(why, C.pink);
+  noise(0.35, 0.12); tone(220, 0.35, 'sawtooth', 0.06, 0.4);
+}
+function collect(c) {
+  if (c.bad) { overheat('SHORT! POT LOST'); return; }
+  G.run++;
+  const v = 10 * G.run;
+  G.pot += v;
+  burst(sx(c.x), TY, C.gold, 12, 170);
+  tone(520 + G.run * 70, 0.12, 'triangle', 0.06);
+}
+function bank() {
+  if (G.pot > 0) {
+    const v = G.pot;
+    G.score += v;
+    burst(SX + 30, TY, C.green, 22, 240);
+    G.flash = Math.max(G.flash, 0.25);
+    msg('BANKED +' + v, C.green);
+    tone(660, 0.1, 'sine', 0.08, 1.5);
+    setTimeout(() => tone(990, 0.16, 'sine', 0.07, 1.3), 90);
+  }
+  G.pot = 0; G.run = 0;
+}
+function fall() {
+  G.lives--;
+  G.pot = 0; G.run = 0;
+  burst(SX, TY, C.ice, 30, 220);
+  G.shake = 14; G.flash = 1;
+  msg(G.lives > 0 ? 'TRACE LOST' : 'OUT OF LIVES', C.red);
+  noise(0.4, 0.14); tone(180, 0.45, 'sawtooth', 0.08, 0.3);
+  G.hx = G.sp + GAP0;
+  G.held = false;
+}
+function update(dt) {
+  G.t += dt;
+  const v = 130 + Math.min(170, G.t * 6);            // spark speed, world px/s
+  const rate = 0.34 + Math.min(0.16, G.t * 0.006);    // heat per second while extending
+  G.sp += v * dt;
+  if (G.held && !G.locked) {
+    G.hx += v * EXT * dt;
+    G.heat += rate * dt;
+    if (G.heat >= 1) overheat('OVERHEAT! POT LOST');
+    ensureChips();
+    for (const c of G.chips) if (!c.got && c.x <= G.hx) { c.got = true; collect(c); if (G.locked) break; }
+  } else {
+    G.heat = Math.max(0, G.heat - 0.55 * dt);
+    if (G.locked && G.heat <= 0) G.locked = false;
+  }
+  ensureChips();
+  if (G.hx - G.sp <= 0) {
+    fall();
+    if (G.lives <= 0) finish();
+  }
+  // trail sparks behind the spark
+  if (Math.random() < 0.6) burst(SX - 4, TY, C.ice, 1, 40);
+}
+function finish() {
+  const prev = G.best;
+  G.phase = 'over';
+  G.held = false;
+  G.best = Math.max(prev, G.score);
+  try { localStorage.setItem(BEST_KEY, String(G.best)); } catch (e) {}
+  tone(160, 0.7, 'sawtooth', 0.08, 0.4);
+  G.onPhase({ phase: 'over', score: G.score, best: G.best, newBest: G.score > 0 && G.score > prev });
+}
+
+// ---------- rendering ----------
+function drawBoard(c, t) {
+  const bg = c.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#070420'); bg.addColorStop(0.6, '#120830'); bg.addColorStop(1, '#1d0b35');
+  c.fillStyle = bg; c.fillRect(-20, -20, W + 40, H + 40);
+  c.strokeStyle = 'rgba(141,123,255,0.13)'; c.lineWidth = 1;
+  const off = (G.sp * Z) % 40;
+  c.beginPath();
+  for (let x = -off; x < W + 40; x += 40) { c.moveTo(x, 0); c.lineTo(x, H); }
+  for (let y = 40; y < H; y += 40) { c.moveTo(0, y); c.lineTo(W, y); }
+  c.stroke();
+  // solder pads that scroll past
+  for (let wx = Math.floor((G.sp - 300) / 120) * 120; wx < G.sp + 700; wx += 120) {
+    const x = sx(wx);
+    if (x < -20 || x > W + 20) continue;
+    c.strokeStyle = 'rgba(255,79,216,0.35)';
+    c.beginPath(); c.arc(x, TY - 70, 7, 0, Math.PI * 2); c.stroke();
+    c.beginPath(); c.arc(x, TY + 70, 7, 0, Math.PI * 2); c.stroke();
+  }
+}
+function drawTrace(c, t) {
+  const x0 = Math.max(-10, sx(G.sp - 260));
+  const x1 = Math.min(W + 10, sx(G.hx));
+  let col;
+  if (G.locked) col = C.red;
+  else if (!G.held) col = C.violet;
+  else col = G.heat < 0.6 ? C.cyan : G.heat < 0.9 ? C.gold : C.pink;
+  c.save();
+  c.globalCompositeOperation = 'lighter';
+  c.strokeStyle = col; c.globalAlpha = G.held && !G.locked ? 0.35 : 0.2;
+  c.lineWidth = 16; c.beginPath(); c.moveTo(x0, TY); c.lineTo(x1, TY); c.stroke();
+  c.globalAlpha = 1; c.lineWidth = 3;
+  c.beginPath(); c.moveTo(x0, TY); c.lineTo(x1, TY); c.stroke();
+  // pulse along the trace while live
+  if (G.held && !G.locked) {
+    const px = x0 + ((t * 220) % Math.max(1, x1 - x0));
+    c.drawImage(glow(col), px - 14, TY - 14, 28, 28);
+  }
+  c.restore();
+  if (x1 >= 0 && x1 <= W) {
+    c.save(); c.globalCompositeOperation = 'lighter';
+    const r = G.held && !G.locked ? 26 : 16;
+    c.drawImage(glow(col), x1 - r, TY - r, r * 2, r * 2);
+    c.restore();
+  } else if (x1 > W) {
+    c.fillStyle = col;
+    c.beginPath(); c.moveTo(W - 4, TY); c.lineTo(W - 14, TY - 7); c.lineTo(W - 14, TY + 7); c.closePath(); c.fill();
+  }
+}
+function drawChips(c) {
+  for (const ch of G.chips) {
+    if (ch.got) continue;
+    const x = sx(ch.x);
+    if (x < -24 || x > W + 24) continue;
+    const col = ch.bad ? C.red : C.gold;
+    c.save(); c.globalCompositeOperation = 'lighter';
+    c.drawImage(glow(col), x - 20, TY - 20, 40, 40);
+    c.restore();
+    c.fillStyle = ch.bad ? '#2a0814' : '#2b2008';
+    rrect(c, x - 8, TY - 8, 16, 16, 3); c.fill();
+    c.strokeStyle = col; c.lineWidth = 2; c.stroke();
+    if (ch.bad) {
+      c.strokeStyle = C.red; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(x - 4, TY - 4); c.lineTo(x + 4, TY + 4); c.moveTo(x + 4, TY - 4); c.lineTo(x - 4, TY + 4); c.stroke();
+    }
+  }
+}
+function drawSpark(c, t) {
+  c.save(); c.globalCompositeOperation = 'lighter';
+  const r = 26 + Math.sin(t * 10) * 3;
+  c.drawImage(glow(C.ice), SX - r, TY - r, r * 2, r * 2);
+  c.restore();
+  c.fillStyle = '#ffffff';
+  c.beginPath(); c.arc(SX, TY, 6, 0, Math.PI * 2); c.fill();
+}
+function drawParts(c) {
+  c.save(); c.globalCompositeOperation = 'lighter';
+  for (const p of G.pts) {
+    const a = clamp(p.life / p.max, 0, 1);
+    c.globalAlpha = a;
+    const s = p.s * (0.5 + a);
+    c.drawImage(glow(p.col), p.x - s, p.y - s, s * 2, s * 2);
+  }
+  c.restore();
+  c.globalAlpha = 1;
+}
+function stepFx(dt) {
+  for (const p of G.pts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96; p.life -= dt; }
+  G.pts = G.pts.filter(p => p.life > 0).slice(-400);
+  for (const m of G.msgs) { m.life -= dt; m.y += dt * 30; }
+  G.msgs = G.msgs.filter(m => m.life > 0);
+  G.flash = Math.max(0, G.flash - dt * 2.5);
+  G.shake = Math.max(0, G.shake - dt * 30);
+}
+function drawHUD(c) {
+  const bestNow = Math.max(G.best, G.score);
+  c.textBaseline = 'alphabetic';
+  c.fillStyle = 'rgba(230,251,255,0.7)'; c.font = '700 11px Segoe UI, Arial'; c.textAlign = 'left';
+  c.fillText('SCORE', 20, 26);
+  c.fillStyle = '#e6fbff'; c.font = '900 32px Segoe UI, Arial';
+  c.fillText(String(G.score), 20, 58);
+  c.textAlign = 'right';
+  c.fillStyle = 'rgba(230,251,255,0.7)'; c.font = '700 11px Segoe UI, Arial';
+  c.fillText('BEST ' + bestNow, W - 20, 26);
+  for (let i = 0; i < 3; i++) {
+    const x = W - 26 - i * 22, on = i < G.lives;
+    c.save(); c.globalCompositeOperation = 'lighter';
+    if (on) c.drawImage(glow(C.cyan), x - 11, 36, 22, 22);
+    c.restore();
+    c.fillStyle = on ? '#e6fbff' : 'rgba(141,123,255,0.25)';
+    c.beginPath(); c.arc(x, 47, 6, 0, Math.PI * 2); c.fill();
+  }
+  // pot (the money at risk) and chain
+  c.textAlign = 'center';
+  if (G.pot > 0) {
+    c.fillStyle = C.gold; c.font = '900 30px Segoe UI, Arial';
+    c.fillText('POT ' + G.pot, W / 2, 120);
+    c.fillStyle = 'rgba(255,216,79,0.7)'; c.font = '700 12px Segoe UI, Arial';
+    c.fillText('CHAIN ×' + G.run + ' · RELEASE TO BANK', W / 2, 140);
+  } else {
+    c.fillStyle = 'rgba(230,251,255,0.6)'; c.font = '700 13px Segoe UI, Arial';
+    c.fillText(G.locked ? 'OVERHEATED — COOLING' : 'HOLD TO EXTEND THE WIRE', W / 2, 120);
+  }
+  // messages
+  for (const m of G.msgs) {
+    c.globalAlpha = clamp(m.life / 0.6, 0, 1);
+    c.fillStyle = m.col; c.font = '900 18px Segoe UI, Arial';
+    c.fillText(m.text, W / 2, 230 - m.y);
+  }
+  c.globalAlpha = 1;
+  // heat meter
+  c.textAlign = 'left';
+  c.fillStyle = 'rgba(230,251,255,0.7)'; c.font = '700 11px Segoe UI, Arial';
+  c.fillText('HEAT' + (G.locked ? ' — LOCKED' : ''), 20, 598);
+  c.fillStyle = 'rgba(141,123,255,0.18)'; rrect(c, 20, 604, W - 40, 10, 5); c.fill();
+  const hc = G.locked ? C.red : G.heat < 0.6 ? C.cyan : G.heat < 0.9 ? C.gold : C.pink;
+  c.fillStyle = hc; rrect(c, 20, 604, Math.max(2, (W - 40) * G.heat), 10, 5); c.fill();
+  // lead meter: how far the tip is ahead of the spark
+  const lead = G.hx - G.sp;
+  const danger = !G.held && lead < 150;
+  c.fillStyle = danger ? C.red : 'rgba(230,251,255,0.7)'; c.font = '700 11px Segoe UI, Arial';
+  c.fillText(danger ? 'TRACE LEAD — RE-HOLD!' : 'TRACE LEAD', 20, 632);
+  c.fillStyle = 'rgba(141,123,255,0.18)'; rrect(c, 20, 638, W - 40, 10, 5); c.fill();
+  c.fillStyle = danger ? C.red : C.green;
+  rrect(c, 20, 638, Math.max(2, (W - 40) * clamp(lead / 600, 0, 1)), 10, 5); c.fill();
+}
+function draw() {
+  const c = G.ctx;
+  const s = G.dpr;
+  c.setTransform(s, 0, 0, s, 0, 0);
+  c.save();
+  if (G.shake > 0) c.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+  drawBoard(c, G.t);
+  drawTrace(c, G.t);
+  drawChips(c);
+  drawSpark(c, G.t);
+  drawParts(c);
+  c.restore();
+  if (G.phase !== 'menu') drawHUD(c);
+  if (G.flash > 0) { c.fillStyle = `rgba(255,79,106,${G.flash * 0.18})`; c.fillRect(0, 0, W, H); }
+}
+
+// ---------- test contract + read-only state for bots ----------
+function publish() {
+  const { ox, oy, s } = G.geo;
+  const px = x => ox + x * s, py = y => oy + y * s;
+  window.__game = {
+    phase: G.phase,
+    score: G.score,
+    best: Math.max(G.best, G.score),
+    lives: G.lives,
+    pot: G.pot,
+    chain: G.run,
+    heat: +G.heat.toFixed(3),
+    locked: G.locked,
+    held: G.held && !G.locked,
+    lead: Math.round(G.hx - G.sp),
+    spark: { x: px(SX), y: py(TY) },
+    tip: { x: px(sx(G.hx)), y: py(TY) },
+    chips: G.chips.filter(c => !c.got && sx(c.x) > -20 && sx(c.x) < W + 20)
+      .map(c => ({ x: px(sx(c.x)), y: py(TY), bad: c.bad })),
+  };
+}
+
+// ---------- loop ----------
+function frame(now) {
+  const dt = Math.min(0.05, Math.max(0, (now - G.last) / 1000));
+  G.last = now;
+  if (G.phase === 'playing') update(dt);
+  stepFx(dt);
+  draw();
+  publish();
+  requestAnimationFrame(frame);
+}
+
+function startRun() {
+  audio();
+  reset();
+  G.best = readBest();
+  G.phase = 'playing';
+  G.onPhase({ phase: 'playing' });
+}
+
+function resize() {
+  const s = Math.min(window.innerWidth / W, window.innerHeight / H);
+  const ox = (window.innerWidth - W * s) / 2, oy = (window.innerHeight - H * s) / 2;
+  G.geo = { ox, oy, s };
+  G.stage.style.left = ox + 'px';
+  G.stage.style.top = oy + 'px';
+  G.stage.style.transform = `scale(${s})`;
+}
+
+function mount(canvas, stage) {
+  G.ctx = canvas.getContext('2d');
+  G.dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = W * G.dpr;
+  canvas.height = H * G.dpr;
+  G.stage = stage;
+  G.best = readBest();
+  reset();
+  G.phase = 'menu';
+  G.last = performance.now();
+  resize();
+  window.addEventListener('resize', resize);
+
+  const press = () => { audio(); if (G.phase === 'playing') G.held = true; };
+  const release = () => { if (G.held) { G.held = false; if (G.phase === 'playing') bank(); } };
+  window.addEventListener('pointerdown', press);
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+  window.addEventListener('blur', release);
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) press(); }
+  });
+  window.addEventListener('keyup', e => { if (e.code === 'Space') release(); });
+
+  publish();
+  requestAnimationFrame(frame);
+}
+
+function App() {
+  const stageRef = React.useRef(null);
+  const canvasRef = React.useRef(null);
+  const [ui, setUi] = React.useState({ phase: 'menu', score: 0, best: readBest(), newBest: false });
+  React.useEffect(() => {
+    G.onPhase = info => setUi(prev => ({ ...prev, ...info }));
+    mount(canvasRef.current, stageRef.current);
+  }, []);
+
+  return (
+    <div className="stage" ref={stageRef}>
+      <canvas ref={canvasRef} />
+      {ui.phase === 'menu' && (
+        <div className="overlay"><div className="card">
+          <h1 className="title">STAKE WIRE</h1>
+          <p className="sub">Hold to extend the live wire over chips. Release to bank them. Overheat, or let the spark catch the tip, and the pot is lost.</p>
+          <button className="btn" data-testid="start-btn" onClick={startRun}>START</button>
+          <div className="best-line">BEST {ui.best}</div>
+        </div></div>
+      )}
+      {ui.phase === 'over' && (
+        <div className="overlay"><div className="card">
+          <h1 className="title">SHORTED OUT</h1>
+          <div className="big">{ui.score}</div>
+          <div className="label">SCORE</div>
+          {ui.newBest && <div className="newbest">NEW BEST</div>}
+          <div className="best-line">BEST {ui.best}</div>
+          <button className="btn" data-testid="start-btn" onClick={startRun}>PLAY AGAIN</button>
+        </div></div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
