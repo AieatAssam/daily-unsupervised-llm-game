@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Shelf Guard</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #070816; overflow: hidden; }
+  body { font-family: "Courier New", Courier, monospace; color: #e8f7ff; user-select: none; -webkit-user-select: none; }
+  #root { position: fixed; inset: 0; touch-action: none; }
+  canvas { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  .hud { position: fixed; left: 0; right: 0; top: 0; height: 72px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; box-sizing: border-box; pointer-events: none; text-shadow: 0 0 8px rgba(63,246,255,.7); }
+  .hud .big { font-size: 30px; font-weight: 700; line-height: 1; }
+  .hud .lbl { font-size: 11px; letter-spacing: 2px; opacity: .65; }
+  .hud .mid { text-align: center; }
+  .hud .right { text-align: right; }
+  .ink { position: fixed; left: 0; right: 0; text-align: center; font-size: 13px; letter-spacing: 3px; color: #ffb14a; text-shadow: 0 0 8px rgba(255,177,74,.8); pointer-events: none; }
+  .cells { position: fixed; inset: 0; pointer-events: none; }
+  .cell { position: absolute; padding: 0; margin: 0; border: 0; background: transparent; touch-action: none; pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+  .card { pointer-events: auto; text-align: center; max-width: 320px; padding: 22px 20px; border-radius: 14px; background: rgba(7,8,22,.82); border: 1px solid rgba(63,246,255,.5); box-shadow: 0 0 24px rgba(63,246,255,.25), inset 0 0 18px rgba(255,79,216,.12); }
+  .card h1 { margin: 0 0 10px; font-size: 30px; letter-spacing: 3px; background: linear-gradient(90deg,#3ff6ff,#ff4fd8,#ffb14a,#3ff6ff); background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: sheen 4s linear infinite; }
+  @keyframes sheen { from { background-position: 0% 50%; } to { background-position: 300% 50%; } }
+  .card p { margin: 8px 0; font-size: 15px; line-height: 1.4; }
+  .card .hint { font-size: 12px; opacity: .6; }
+  .card .stats { font-size: 18px; margin: 10px 0 4px; }
+  .card .new { color: #ffb14a; font-weight: 700; letter-spacing: 2px; min-height: 18px; }
+  .card button { margin-top: 10px; min-width: 180px; min-height: 52px; padding: 12px 24px; font: inherit; font-size: 18px; font-weight: 700; letter-spacing: 2px; color: #070816; background: linear-gradient(90deg,#3ff6ff,#ff4fd8); border: 0; border-radius: 10px; cursor: pointer; box-shadow: 0 0 18px rgba(63,246,255,.6); touch-action: manipulation; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useEffect, useRef, useState } = React;
+
+const DAY = '2026-12-21';
+const BEST_KEY = `arcade.${DAY}.best`;
+const COLS = 7, ROWS = 9;
+const LIVES_MAX = 3, INK_MAX = 3, INK_REGEN = 3;
+const WARD_RANGE = 1.6, WARD_COOL = 0.55, WARD_LIFE = 14;
+const C = { cyan: '#3ff6ff', magenta: '#ff4fd8', amber: '#ffb14a', red: '#ff3b5c', lime: '#8dff6b' };
+
+// Serpentine track across rows 0,2,4,6,8; connectors on odd rows. Worms enter at [0,0]; the vault is the last cell.
+function buildPath() {
+  const p = [];
+  for (let row = 0; row < ROWS; row += 2) {
+    const fwd = (row / 2) % 2 === 0;
+    const cols = [...Array(COLS).keys()];
+    if (!fwd) cols.reverse();
+    cols.forEach(c => p.push([row, c]));
+    if (row + 2 < ROWS) p.push([row + 1, fwd ? COLS - 1 : 0]);
+  }
+  return p;
+}
+const PATH = buildPath();
+const N = PATH.length;
+const ON_PATH = new Set(PATH.map(([r, c]) => r * COLS + c));
+const FREE = [];
+for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (!ON_PATH.has(r * COLS + c)) FREE.push([r, c]);
+
+// Early track pays x1, middle x2, the last quarter x3 — but that is where worms are closest to breaching.
+const zoneOf = d => { const f = d / (N - 1); return f < 0.4 ? 1 : f < 0.75 ? 2 : 3; };
+function wormPos(d) {
+  const i = Math.min(N - 2, Math.floor(d));
+  const t = Math.min(1, d - i);
+  const [r0, c0] = PATH[i], [r1, c1] = PATH[i + 1];
+  return { r: r0 + (r1 - r0) * t, c: c0 + (c1 - c0) * t };
+}
+const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+const setText = (el, t) => { if (el && el.textContent !== t) el.textContent = t; };
+
+function computeLayout() {
+  const W = window.innerWidth, H = window.innerHeight;
+  const top = 72, bottom = 56;
+  const availH = H - top - bottom;
+  const S = Math.max(24, Math.floor(Math.min((W - 24) / COLS, availH / ROWS)));
+  const ox = Math.round((W - COLS * S) / 2);
+  const oy = Math.round(top + (availH - ROWS * S) / 2);
+  return { W, H, S, ox, oy, dpr: Math.min(2, window.devicePixelRatio || 1) };
+}
+const cellXY = (v, r, c) => ({ x: v.ox + (c + 0.5) * v.S, y: v.oy + (r + 0.5) * v.S });
+
+function makeGlow(color, radius) {
+  const cv = document.createElement('canvas');
+  const s = Math.ceil(radius * 2);
+  cv.width = cv.height = s;
+  const x = cv.getContext('2d');
+  const g = x.createRadialGradient(radius, radius, 0, radius, radius, radius);
+  g.addColorStop(0, hexA(color, 0.9));
+  g.addColorStop(0.35, hexA(color, 0.3));
+  g.addColorStop(1, hexA(color, 0));
+  x.fillStyle = g;
+  x.fillRect(0, 0, s, s);
+  return cv;
+}
+
+function buildView(L) {
+  const v = { ...L };
+  // Static board: background, grid, free shelves, neon track, vault. Drawn once per resize.
+  const cv = document.createElement('canvas');
+  cv.width = Math.ceil(v.W * v.dpr); cv.height = Math.ceil(v.H * v.dpr);
+  const x = cv.getContext('2d');
+  x.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+  const bgG = x.createLinearGradient(0, 0, 0, v.H);
+  bgG.addColorStop(0, '#120c33'); bgG.addColorStop(1, '#050510');
+  x.fillStyle = bgG; x.fillRect(0, 0, v.W, v.H);
+  x.strokeStyle = 'rgba(120,140,255,0.07)'; x.lineWidth = 1;
+  for (let r = 0; r <= ROWS; r++) { x.beginPath(); x.moveTo(v.ox, v.oy + r * v.S); x.lineTo(v.ox + COLS * v.S, v.oy + r * v.S); x.stroke(); }
+  for (let c = 0; c <= COLS; c++) { x.beginPath(); x.moveTo(v.ox + c * v.S, v.oy); x.lineTo(v.ox + c * v.S, v.oy + ROWS * v.S); x.stroke(); }
+  FREE.forEach(([r, c]) => {
+    const px = v.ox + c * v.S + 4, py = v.oy + r * v.S + 4, s = v.S - 8;
+    x.fillStyle = 'rgba(90,110,255,0.10)'; x.fillRect(px, py, s, s);
+    x.strokeStyle = 'rgba(140,160,255,0.28)'; x.lineWidth = 1.5; x.strokeRect(px, py, s, s);
+  });
+  const pts = PATH.map(([r, c]) => cellXY(v, r, c));
+  const trace = () => { x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y))); };
+  x.lineCap = 'round'; x.lineJoin = 'round';
+  x.shadowColor = C.cyan; x.shadowBlur = 16; x.strokeStyle = 'rgba(63,246,255,0.45)'; x.lineWidth = v.S * 0.36; trace(); x.stroke();
+  x.shadowBlur = 0; x.strokeStyle = 'rgba(8,24,40,0.95)'; x.lineWidth = v.S * 0.28; trace(); x.stroke();
+  x.strokeStyle = 'rgba(63,246,255,0.35)'; x.lineWidth = 2; x.setLineDash([6, 8]); trace(); x.stroke(); x.setLineDash([]);
+  // entry label and vault gate
+  const pin = pts[0], pv = pts[N - 1];
+  x.fillStyle = C.lime; x.font = `bold ${Math.round(v.S * 0.22)}px "Courier New", monospace`; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText('IN', pin.x, pin.y);
+  x.shadowColor = C.amber; x.shadowBlur = 14; x.strokeStyle = C.amber; x.lineWidth = 3;
+  x.strokeRect(pv.x - v.S * 0.42, pv.y - v.S * 0.42, v.S * 0.84, v.S * 0.84);
+  x.shadowBlur = 0; x.fillStyle = C.amber; x.fillText('VAULT', pv.x, pv.y);
+  v.bg = cv;
+  v.sprites = {
+    cyan: makeGlow(C.cyan, v.S * 0.5),
+    magenta: makeGlow(C.magenta, v.S * 0.5),
+    amber: makeGlow(C.amber, v.S * 0.7),
+  };
+  return v;
+}
+
+function freshRun(best) {
+  return {
+    t: 0, phase: 'menu', score: 0, best, lives: LIVES_MAX, ink: INK_MAX, inkTimer: INK_REGEN,
+    combo: 0, worms: [], wards: [], spawnT: 0.8, nextId: 1, parts: [], pops: [], beams: [],
+    shake: 0, flash: 0, cursor: FREE[0].slice(),
+  };
+}
+
+let audio = null;
+function ensureAudio() {
+  if (!audio) { try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; } }
+  if (audio && audio.state === 'suspended') audio.resume();
+}
+function tone(freq, dur, type = 'square', vol = 0.05, slide = 1) {
+  if (!audio || audio.state !== 'running') return;
+  const t = audio.currentTime;
+  const o = audio.createOscillator(), gn = audio.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slide !== 1) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
+  gn.gain.setValueAtTime(vol, t);
+  gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(gn); gn.connect(audio.destination);
+  o.start(t); o.stop(t + dur);
+}
+
+function burst(g, x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, s = 60 + Math.random() * 220;
+    g.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.5 + Math.random() * 0.4, max: 0.9, color });
+  }
+}
+
+function stepSim(g, dt, finish) {
+  const v = g.view;
+  g.t += dt;
+  const speed = Math.min(2.3, 1.0 + g.t * 0.012);
+  g.spawnT -= dt;
+  if (g.spawnT <= 0) {
+    g.spawnT = Math.max(0.7, 1.8 - g.t * 0.018);
+    const armored = g.t > 25 && Math.random() < 0.25;
+    g.worms.push({ id: g.nextId++, d: 0, hp: armored ? 2 : 1, armored, alive: true });
+  }
+  for (const w of g.worms) {
+    if (!w.alive) continue;
+    w.d += speed * (w.armored ? 0.75 : 1) * dt;
+    if (w.d >= N - 1) {
+      w.alive = false;
+      g.lives--; g.combo = 0; g.shake = 1; g.flash = 0.8;
+      const p = cellXY(v, PATH[N - 1][0], PATH[N - 1][1]);
+      burst(g, p.x, p.y, C.red, 28);
+      tone(160, 0.45, 'sawtooth', 0.07, 0.5);
+    }
+  }
+  if (g.lives <= 0) { g.phase = 'over'; finish(g.score); return; }
+  if (g.ink < INK_MAX) {
+    g.inkTimer -= dt;
+    if (g.inkTimer <= 0) { g.ink++; g.inkTimer = INK_REGEN; }
+  }
+  for (const wd of g.wards) wd.life -= dt;
+  g.wards = g.wards.filter(wd => wd.life > 0);
+  for (const wd of g.wards) {
+    wd.cool -= dt;
+    if (wd.cool > 0) continue;
+    const from = cellXY(v, wd.r, wd.c);
+    let pick = null;
+    for (const w of g.worms) {
+      if (!w.alive) continue;
+      const p = wormPos(w.d);
+      if (Math.hypot(p.r - wd.r, p.c - wd.c) > WARD_RANGE) continue;
+      if (!pick || w.d > pick.w.d) pick = { w, p };
+    }
+    if (!pick) { wd.cool = 0.05; continue; }
+    wd.cool = WARD_COOL;
+    const to = cellXY(v, pick.p.r, pick.p.c);
+    g.beams.push({ x0: from.x, y0: from.y, x1: to.x, y1: to.y, life: 0.12 });
+    pick.w.hp--;
+    if (pick.w.hp > 0) { burst(g, to.x, to.y, C.amber, 6); tone(620, 0.05, 'triangle', 0.03); continue; }
+    pick.w.alive = false;
+    g.combo++;
+    const mult = 1 + Math.min(3, Math.floor(g.combo / 4));
+    const z = zoneOf(pick.w.d);
+    const pts = 10 * z * mult;
+    g.score += pts;
+    const col = z === 3 ? C.magenta : z === 2 ? C.amber : C.cyan;
+    g.pops.push({ x: to.x, y: to.y, text: `+${pts}`, life: 0.9, color: col });
+    burst(g, to.x, to.y, col, 18);
+    tone(880 * (1 + 0.1 * Math.min(g.combo, 8)), 0.12, 'triangle', 0.05, 1.5);
+  }
+  g.worms = g.worms.filter(w => w.alive);
+  for (const b of g.beams) b.life -= dt;
+  g.beams = g.beams.filter(b => b.life > 0);
+  for (const p of g.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.96; p.vy *= 0.96; p.life -= dt; }
+  g.parts = g.parts.filter(p => p.life > 0);
+  for (const p of g.pops) { p.life -= dt; }
+  g.pops = g.pops.filter(p => p.life > 0);
+  g.shake = Math.max(0, g.shake - dt * 2.5);
+  g.flash = Math.max(0, g.flash - dt * 2);
+}
+
+function drawFrame(g, ctx) {
+  const v = g.view;
+  if (!v) return;
+  const { S, ox, oy } = v;
+  ctx.setTransform(v.dpr, 0, 0, v.dpr, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.drawImage(v.bg, 0, 0, v.W, v.H);
+  ctx.save();
+  if (g.shake > 0) { const s = g.shake * 10; ctx.translate((Math.random() - 0.5) * s, (Math.random() - 0.5) * s); }
+
+  const vaultP = cellXY(v, PATH[N - 1][0], PATH[N - 1][1]);
+  const danger = g.worms.some(w => w.alive && w.d > N - 6);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 0.45 + 0.2 * Math.sin(g.t * 4);
+  ctx.drawImage(v.sprites.amber, vaultP.x - S * 0.9, vaultP.y - S * 0.9, S * 1.8, S * 1.8);
+  if (danger) {
+    ctx.globalAlpha = 0.5 + 0.5 * Math.abs(Math.sin(g.t * 9));
+    ctx.strokeStyle = C.red; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(vaultP.x, vaultP.y, S * 0.62, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.globalAlpha = 0.6;
+  for (const wd of g.wards) {
+    const p = cellXY(v, wd.r, wd.c);
+    ctx.globalAlpha = 0.6 * (wd.life < 3 ? 0.35 + 0.65 * Math.abs(Math.sin(g.t * 10)) : 1);
+    ctx.drawImage(v.sprites.amber, p.x - S * 0.7, p.y - S * 0.7, S * 1.4, S * 1.4);
+  }
+  const alive = g.worms.filter(w => w.alive);
+  for (const w of alive) {
+    const p = cellXY(v, wormPos(w.d).r, wormPos(w.d).c);
+    ctx.globalAlpha = 1;
+    ctx.drawImage(w.armored ? v.sprites.magenta : v.sprites.cyan, p.x - S * 0.5, p.y - S * 0.5, S, S);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  for (const wd of g.wards) {
+    const p = cellXY(v, wd.r, wd.c);
+    const ready = wd.cool <= 0;
+    ctx.save();
+    ctx.translate(p.x, p.y); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = ready ? C.amber : '#fff3c4';
+    ctx.fillRect(-S * 0.14, -S * 0.14, S * 0.28, S * 0.28);
+    ctx.restore();
+    ctx.strokeStyle = C.amber; ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, S * 0.36, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, Math.max(0, 1 - wd.cool / WARD_COOL)));
+    ctx.stroke();
+    // remaining lifetime: thin arc hugging the ward, drains over WARD_LIFE seconds
+    ctx.globalAlpha = 0.7; ctx.lineWidth = 1.5; ctx.strokeStyle = wd.life < 3 ? C.red : C.lime;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, S * 0.43, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, wd.life / WARD_LIFE));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+  for (const w of alive) {
+    const q = wormPos(w.d);
+    const p = cellXY(v, q.r, q.c);
+    const col = w.armored ? C.magenta : C.cyan;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(p.x, p.y, S * 0.14, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(p.x, p.y, S * 0.22, 0, Math.PI * 2); ctx.stroke();
+    if (w.armored) {
+      ctx.lineWidth = 2.5; ctx.strokeStyle = w.hp === 2 ? C.magenta : 'rgba(255,79,216,0.35)';
+      ctx.beginPath(); ctx.arc(p.x, p.y, S * 0.31, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  ctx.lineWidth = 3;
+  for (const b of g.beams) {
+    ctx.globalAlpha = Math.max(0, b.life / 0.12);
+    ctx.strokeStyle = C.amber;
+    ctx.beginPath(); ctx.moveTo(b.x0, b.y0); ctx.lineTo(b.x1, b.y1); ctx.stroke();
+  }
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of g.parts) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 2.6, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = `bold ${Math.round(S * 0.3)}px "Courier New", monospace`;
+  for (const p of g.pops) {
+    ctx.globalAlpha = Math.min(1, p.life * 2);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y - (0.9 - p.life) * 42);
+  }
+  const cp = cellXY(v, g.cursor[0], g.cursor[1]);
+  ctx.globalAlpha = 0.9 + 0.1 * Math.sin(g.t * 8);
+  ctx.strokeStyle = C.cyan; ctx.lineWidth = 2.5;
+  ctx.strokeRect(cp.x - S * 0.46, cp.y - S * 0.46, S * 0.92, S * 0.92);
+  ctx.restore();
+  ctx.globalAlpha = 1;
+  if (g.flash > 0) { ctx.fillStyle = `rgba(255,59,92,${g.flash * 0.22})`; ctx.fillRect(0, 0, v.W, v.H); }
+}
+
+function App() {
+  const canvasRef = useRef(null);
+  const G = useRef(null);
+  if (G.current === null) {
+    let best = 0;
+    try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}
+    G.current = freshRun(best);
+  }
+  const hud = useRef({});
+  const [layout, setLayout] = useState(() => computeLayout());
+  const [phase, setPhase] = useState('menu');
+  const [result, setResult] = useState({ score: 0, best: 0, isNew: false });
+
+  const start = () => {
+    ensureAudio();
+    const g = G.current;
+    const fresh = freshRun(g.best);
+    fresh.view = g.view;
+    fresh.phase = 'playing';
+    G.current = fresh;
+    setPhase('playing');
+  };
+
+  const finish = score => {
+    const g = G.current;
+    const isNew = score > g.best;
+    g.best = Math.max(g.best, score);
+    try { localStorage.setItem(BEST_KEY, String(g.best)); } catch (e) {}
+    setResult({ score, best: g.best, isNew });
+    setPhase('over');
+    tone(220, 0.5, 'sawtooth', 0.06, 0.3);
+  };
+
+  const placeAt = (r, c) => {
+    ensureAudio();
+    const g = G.current;
+    if (g.phase !== 'playing') return;
+    if (ON_PATH.has(r * COLS + c)) return;
+    if (g.wards.some(w => w.r === r && w.c === c)) return;
+    if (g.ink <= 0) { tone(140, 0.06, 'square', 0.03); g.shake = Math.max(g.shake, 0.15); return; }
+    if (g.ink === INK_MAX) g.inkTimer = INK_REGEN;
+    g.ink--;
+    g.wards.push({ r, c, cool: 0.15, life: WARD_LIFE });
+    const p = cellXY(g.view, r, c);
+    burst(g, p.x, p.y, C.amber, 12);
+    tone(520, 0.08, 'square', 0.04, 1.6);
+  };
+
+  useEffect(() => {
+    const cv = canvasRef.current;
+    const ctx = cv.getContext('2d');
+    const resize = () => {
+      const L = computeLayout();
+      const view = buildView(L);
+      G.current.view = view;
+      cv.width = Math.ceil(L.W * L.dpr);
+      cv.height = Math.ceil(L.H * L.dpr);
+      cv.style.width = L.W + 'px';
+      cv.style.height = L.H + 'px';
+      setLayout(L);
+    };
+    resize();
+    window.addEventListener('resize', resize);
+
+    const onKey = e => {
+      const g = G.current;
+      if (e.target && e.target.tagName === 'BUTTON' && (e.code === 'Space' || e.code === 'Enter')) return;
+      if (g.phase !== 'playing') {
+        if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); start(); }
+        return;
+      }
+      const [r, c] = g.cursor;
+      const moves = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+      if (moves[e.code]) {
+        e.preventDefault();
+        const [dr, dc] = moves[e.code];
+        g.cursor = [Math.min(ROWS - 1, Math.max(0, r + dr)), Math.min(COLS - 1, Math.max(0, c + dc))];
+      } else if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        placeAt(r, c);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+
+    let raf;
+    let last = performance.now();
+    const loop = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const g = G.current;
+      if (g.phase === 'playing') stepSim(g, dt, finish);
+      if (g.view) drawFrame(g, ctx);
+      const h = hud.current;
+      setText(h.score, String(g.score));
+      setText(h.best, String(g.best));
+      setText(h.lives, '♥'.repeat(Math.max(0, g.lives)) + '♡'.repeat(Math.max(0, LIVES_MAX - g.lives)));
+      setText(h.combo, g.combo >= 2 ? `COMBO ×${1 + Math.min(3, Math.floor(g.combo / 4))} (${g.combo})` : 'COMBO —');
+      setText(h.ink, '◆'.repeat(g.ink) + '◇'.repeat(INK_MAX - g.ink));
+      window.__game = {
+        phase: g.phase,
+        score: g.score,
+        lives: g.lives,
+        ink: g.ink,
+        combo: g.combo,
+        cursor: g.cursor.slice(),
+        cols: COLS,
+        rows: ROWS,
+        path: PATH,
+        free: FREE,
+        vault: PATH[N - 1],
+        wards: g.wards.map(w => [w.r, w.c]),
+        wardLife: g.wards.map(w => +w.life.toFixed(2)),
+        worms: g.worms.filter(w => w.alive).map(w => {
+          const p = wormPos(w.d);
+          return { r: +p.r.toFixed(3), c: +p.c.toFixed(3), hp: w.hp, armored: w.armored, progress: +(w.d / (N - 1)).toFixed(3) };
+        }),
+      };
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const L = layout;
+  const g0 = G.current;
+  return (
+    <>
+      <canvas ref={canvasRef} />
+      <div className="hud">
+        <div>
+          <div className="lbl">SCORE</div>
+          <div className="big" data-testid="score" ref={el => (hud.current.score = el)}>0</div>
+        </div>
+        <div className="mid">
+          <div className="lbl">LIVES</div>
+          <div style={{ fontSize: 20, color: C.red }} ref={el => (hud.current.lives = el)}>♥♥♥</div>
+          <div style={{ fontSize: 12, color: C.amber }} ref={el => (hud.current.combo = el)}>COMBO —</div>
+        </div>
+        <div className="right">
+          <div className="lbl">BEST</div>
+          <div className="big" style={{ fontSize: 22 }} data-testid="best" ref={el => (hud.current.best = el)}>{g0.best}</div>
+        </div>
+      </div>
+      <div className="ink" style={{ top: L.oy + ROWS * L.S + 14 }}>
+        INK <span ref={el => (hud.current.ink = el)}>◆◆◆</span>
+      </div>
+      <div className="cells">
+        {FREE.map(([r, c]) => (
+          <button
+            key={`${r}-${c}`}
+            className="cell"
+            data-testid={`cell-${r}-${c}`}
+            aria-label={`shelf row ${r + 1} column ${c + 1}`}
+            style={{ left: L.ox + c * L.S, top: L.oy + r * L.S, width: L.S, height: L.S }}
+            onPointerDown={e => { e.preventDefault(); placeAt(r, c); }}
+          />
+        ))}
+      </div>
+      {phase !== 'playing' && (
+        <div className="overlay">
+          <div className="card">
+            <h1>SHELF GUARD</h1>
+            {phase === 'menu' ? (
+              <>
+                <p>Worms crawl the track to the vault. Tap empty shelves to drop wards that zap them first.</p>
+                <p className="hint">Late kills near the vault pay ×3. Wards fade after 14s. Keys: arrows + Space.</p>
+              </>
+            ) : (
+              <>
+                <p>Vault breached.</p>
+                <div className="stats">Score {result.score} · Best {result.best}</div>
+                <div className="new">{result.isNew && result.score > 0 ? 'NEW BEST' : ''}</div>
+              </>
+            )}
+            <button data-testid="start-btn" onClick={start}>{phase === 'menu' ? 'START' : 'PLAY AGAIN'}</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
