@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Tail Typist</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #070816; overflow: hidden; }
+  body { font-family: "Courier New", Courier, monospace; color: #e8f7ff; user-select: none; -webkit-user-select: none; }
+  #root { position: fixed; inset: 0; display: flex; flex-direction: column; touch-action: none; }
+  .hdr { flex: 0 0 auto; height: 58px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; box-sizing: border-box; text-shadow: 0 0 8px rgba(63,246,255,.7); }
+  .lbl { font-size: 11px; letter-spacing: 2px; opacity: .65; }
+  .big { font-size: 24px; font-weight: 700; line-height: 1.1; }
+  .mid { text-align: center; }
+  .pips { display: flex; gap: 3px; justify-content: center; margin-top: 5px; }
+  .pip { width: 8px; height: 8px; border-radius: 50%; background: rgba(63,246,255,.14); }
+  .pip.on { background: #3ff6ff; box-shadow: 0 0 6px #3ff6ff; }
+  .stage { position: relative; flex: 1 1 auto; min-height: 160px; overflow: hidden; touch-action: none; }
+  .stage canvas { position: absolute; left: 0; top: 0; display: block; touch-action: none; }
+  .pad { flex: 0 0 auto; width: 100%; max-width: 460px; margin: 0 auto; box-sizing: border-box; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; touch-action: none; }
+  .key { min-height: 46px; padding: 0; font: inherit; font-size: 18px; font-weight: 700; color: #e8f7ff; background: rgba(20,24,60,.92); border: 1px solid rgba(63,246,255,.4); border-radius: 8px; cursor: pointer; touch-action: none; -webkit-tap-highlight-color: transparent; }
+  .key.off { opacity: .3; border-color: rgba(255,255,255,.12); }
+  .key:active { background: rgba(63,246,255,.35); box-shadow: 0 0 12px rgba(63,246,255,.6); }
+  .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(5,5,16,.55); pointer-events: none; }
+  .card { pointer-events: auto; text-align: center; max-width: 320px; margin: 0 16px; padding: 22px 20px; border-radius: 14px; background: rgba(7,8,22,.9); border: 1px solid rgba(63,246,255,.5); box-shadow: 0 0 24px rgba(63,246,255,.25), inset 0 0 18px rgba(255,79,216,.12); }
+  .card h1 { margin: 0 0 10px; font-size: 30px; letter-spacing: 3px; background: linear-gradient(90deg,#3ff6ff,#ff4fd8,#ffb14a,#3ff6ff); background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: sheen 4s linear infinite; }
+  @keyframes sheen { from { background-position: 0% 50%; } to { background-position: 300% 50%; } }
+  .card p { margin: 8px 0; font-size: 15px; line-height: 1.4; }
+  .card .hint { font-size: 12px; opacity: .6; }
+  .card .stats { font-size: 18px; margin: 10px 0 4px; }
+  .card .new { color: #ffb14a; font-weight: 700; letter-spacing: 2px; min-height: 18px; }
+  .card button { margin-top: 10px; min-width: 180px; min-height: 52px; padding: 12px 24px; font: inherit; font-size: 18px; font-weight: 700; letter-spacing: 2px; color: #070816; background: linear-gradient(90deg,#3ff6ff,#ff4fd8); border: 0; border-radius: 10px; cursor: pointer; box-shadow: 0 0 18px rgba(63,246,255,.6); touch-action: manipulation; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useEffect, useRef, useState } = React;
+
+const DAY = '2026-12-22';
+const BEST_KEY = `arcade.${DAY}.best`;
+const START_SEGS = 5, MAX_SEGS = 12;
+const HEAD_FRAC = 0.35;            // comet sits this far across the stage
+const LANES = [0.27, 0.5, 0.73];   // orb rows; the trail runs along the middle one
+const POOLS = ['ASDFGHJKL', 'ASDFGHJKLQWERTYUIOP', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
+const KEYS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
+const HOT_FRAC = 0.14;             // orbs this close to the comet pay double
+const CYAN = '63,246,255', AMBER = '255,177,74', RED = '255,59,92';
+
+const readBest = () => { try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; } };
+
+function makeGlow(rgb, r) {
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = Math.ceil(r * 2);
+  const x = cv.getContext('2d');
+  const g = x.createRadialGradient(r, r, 0, r, r, r);
+  g.addColorStop(0, `rgba(${rgb},0.9)`);
+  g.addColorStop(0.35, `rgba(${rgb},0.3)`);
+  g.addColorStop(1, `rgba(${rgb},0)`);
+  x.fillStyle = g;
+  x.fillRect(0, 0, cv.width, cv.height);
+  return cv;
+}
+
+function makeBg(W, H, dpr, headX, lanes) {
+  const cv = document.createElement('canvas');
+  cv.width = Math.ceil(W * dpr); cv.height = Math.ceil(H * dpr);
+  const x = cv.getContext('2d');
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const g = x.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#16103d'); g.addColorStop(1, '#050510');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  x.strokeStyle = 'rgba(120,140,255,0.07)'; x.lineWidth = 1;
+  for (let gx = 0; gx < W; gx += 40) { x.beginPath(); x.moveTo(gx, 0); x.lineTo(gx, H); x.stroke(); }
+  for (let gy = 0; gy < H; gy += 40) { x.beginPath(); x.moveTo(0, gy); x.lineTo(W, gy); x.stroke(); }
+  x.setLineDash([4, 10]); x.strokeStyle = `rgba(${CYAN},0.2)`;
+  lanes.forEach(y => { x.beginPath(); x.moveTo(0, y); x.lineTo(W, y); x.stroke(); });
+  x.setLineDash([]);
+  // the danger band just in front of the comet
+  const gg = x.createLinearGradient(headX, 0, headX + W * HOT_FRAC, 0);
+  gg.addColorStop(0, `rgba(${AMBER},0.16)`); gg.addColorStop(1, `rgba(${AMBER},0)`);
+  x.fillStyle = gg; x.fillRect(headX, 0, W * HOT_FRAC, H);
+  return cv;
+}
+
+const freshRun = best => ({
+  phase: 'menu', t: 0, score: 0, combo: 0, segs: START_SEGS, best,
+  orbs: [], rowLast: [-9, -9, -9], spawnIn: 0.6,
+  parts: [], pops: [], shake: 0, flash: 0, stage: 0,
+});
+
+function App() {
+  const stageRef = useRef(null);
+  const cvRef = useRef(null);
+  const api = useRef({});
+  const [phase, setPhase] = useState('menu');
+  const [hud, setHud] = useState({ score: 0, combo: 0, segs: START_SEGS });
+  const [stage, setStage] = useState(0);
+  const [best, setBest] = useState(0);
+  const [result, setResult] = useState({ score: 0, newBest: false });
+
+  useEffect(() => {
+    const cv = cvRef.current, el = stageRef.current, ctx = cv.getContext('2d');
+    let run = freshRun(readBest());
+    let V = null;
+    let AC = null;
+    let raf = 0, last = performance.now();
+    setBest(run.best);
+
+    // ---------- audio (created on first input) ----------
+    const audio = () => {
+      if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } }
+      if (AC && AC.state === 'suspended') AC.resume();
+    };
+    const tone = (f, dur, type, vol, slideTo) => {
+      if (!AC) return;
+      const o = AC.createOscillator(), gn = AC.createGain(), t0 = AC.currentTime;
+      o.type = type;
+      o.frequency.setValueAtTime(f, t0);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+      gn.gain.setValueAtTime(vol, t0);
+      gn.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(gn).connect(AC.destination);
+      o.start(t0); o.stop(t0 + dur + 0.02);
+    };
+
+    // ---------- effects ----------
+    const burst = (x, y, rgb, n) => {
+      for (let i = 0; i < n && run.parts.length < 240; i++) {
+        const a = Math.random() * Math.PI * 2, s = 60 + Math.random() * 180;
+        run.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, rgb });
+      }
+    };
+    const pop = (text, x, y, color) => run.pops.push({ text, x, y, color, life: 1 });
+    const pushHud = () => setHud({ score: run.score, combo: run.combo, segs: run.segs });
+
+    // ---------- layout ----------
+    const layout = () => {
+      const r = el.getBoundingClientRect();
+      const W = Math.max(200, Math.round(r.width)), H = Math.max(160, Math.round(r.height));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+      cv.style.width = W + 'px'; cv.style.height = H + 'px';
+      const R = Math.max(18, Math.min(30, W * 0.055));
+      const headX = W * HEAD_FRAC;
+      const laneY = LANES.map(f => f * H);
+      V = {
+        W, H, dpr, R, headX, laneY,
+        spacing: Math.min(R * 0.8, (headX - 14) / MAX_SEGS),
+        off: { x: Math.round(r.left), y: Math.round(r.top) },
+        bg: makeBg(W, H, dpr, headX, laneY),
+        glow: { cyan: makeGlow(CYAN, R * 1.6), amber: makeGlow(AMBER, R * 1.6), red: makeGlow(RED, R * 1.6), head: makeGlow('255,255,255', 26) },
+      };
+    };
+
+    // ---------- simulation ----------
+    const spawnOrb = () => {
+      const rows = [0, 1, 2].sort(() => Math.random() - 0.5);
+      const row = rows.find(r => run.t - run.rowLast[r] >= 1.0);
+      if (row === undefined) return false;
+      const onScreen = new Set(run.orbs.map(o => o.letter));
+      const pool = POOLS[run.stage].split('').filter(ch => !onScreen.has(ch));
+      if (!pool.length) return false;
+      const letter = pool[Math.floor(Math.random() * pool.length)];
+      run.orbs.push({ letter, x: V.W + V.R * 2, y: V.laneY[row] });
+      run.rowLast[row] = run.t;
+      return true;
+    };
+
+    const endRun = () => {
+      run.phase = 'over';
+      run.orbs = [];
+      const isNew = run.score > run.best;
+      if (isNew) run.best = run.score;
+      try { localStorage.setItem(BEST_KEY, String(run.best)); } catch (e) { /* storage unavailable */ }
+      tone(330, 0.6, 'sawtooth', 0.07, 55);
+      setBest(run.best);
+      setResult({ score: run.score, newBest: isNew });
+      setPhase('over');
+      pushHud();
+    };
+
+    const step = dt => {
+      if (run.phase === 'playing') {
+        run.t += dt;
+        const k = Math.min(1, run.t / 120);
+        const speed = V.W * (0.15 + 0.11 * k);
+        const stageNow = run.t < 22 ? 0 : run.t < 45 ? 1 : 2;
+        if (stageNow !== run.stage) { run.stage = stageNow; setStage(stageNow); }
+
+        run.spawnIn -= dt;
+        if (run.spawnIn <= 0) run.spawnIn = spawnOrb() ? 1.15 - 0.6 * k : 0.12;
+
+        for (const o of run.orbs) o.x -= speed * dt;
+        for (let i = run.orbs.length - 1; i >= 0; i--) {
+          const o = run.orbs[i];
+          if (o.x > V.headX) continue;
+          run.orbs.splice(i, 1);
+          run.segs -= 1; run.combo = 0;
+          run.flash = 1; run.shake = 10;
+          burst(V.headX, o.y, RED, 14);
+          pop('LEAK -1', V.headX + 10, o.y, '#ff3b5c');
+          tone(120, 0.3, 'square', 0.08, 50);
+          if (run.segs <= 0) { endRun(); break; }
+          pushHud();
+        }
+      }
+      for (const p of run.parts) {
+        p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 140 * dt; p.life -= dt * 2.2;
+      }
+      run.parts = run.parts.filter(p => p.life > 0);
+      for (const p of run.pops) { p.y -= 36 * dt; p.life -= dt * 1.1; }
+      run.pops = run.pops.filter(p => p.life > 0);
+      run.shake = Math.max(0, run.shake - dt * 40);
+      run.flash = Math.max(0, run.flash - dt * 2.5);
+    };
+
+    const press = ch => {
+      if (run.phase !== 'playing') return;
+      audio();
+      let idx = -1;
+      run.orbs.forEach((o, i) => { if (o.letter === ch && (idx < 0 || o.x < run.orbs[idx].x)) idx = i; });
+      if (idx < 0) {
+        run.combo = 0; run.shake = Math.max(run.shake, 3);
+        tone(150, 0.12, 'sawtooth', 0.04, 110);
+        pushHud();
+        return;
+      }
+      const o = run.orbs.splice(idx, 1)[0];
+      const hot = o.x < V.headX + V.W * HOT_FRAC;
+      run.combo += 1;
+      const mult = 1 + Math.min(4, Math.floor(run.combo / 4));
+      const pts = 10 * mult * (hot ? 2 : 1);
+      run.score += pts;
+      run.segs = Math.min(MAX_SEGS, run.segs + 1);
+      burst(o.x, o.y, hot ? AMBER : CYAN, 16);
+      pop(`+${pts}`, o.x, o.y - 12, hot ? '#ffb14a' : '#3ff6ff');
+      if (run.combo % 4 === 0) pop(`COMBO x${mult}`, V.W / 2, V.laneY[1] - 40, '#ff4fd8');
+      tone(440 + Math.min(12, run.combo) * 35, 0.12, 'triangle', 0.08);
+      pushHud();
+    };
+
+    const start = () => {
+      audio();
+      run = freshRun(run.best);
+      run.phase = 'playing';
+      setPhase('playing');
+      setStage(0);
+      setHud({ score: 0, combo: 0, segs: START_SEGS });
+    };
+    api.current = { press, start };
+
+    // ---------- drawing ----------
+    const draw = () => {
+      const g = run;
+      ctx.setTransform(V.dpr, 0, 0, V.dpr, 0, 0);
+      ctx.save();
+      if (g.shake > 0) ctx.translate((Math.random() - 0.5) * g.shake, (Math.random() - 0.5) * g.shake);
+      ctx.drawImage(V.bg, 0, 0, V.W, V.H);
+      const R = V.R, hy = V.laneY[1];
+
+      // trail: segments behind the comet, wiggling
+      for (let i = g.segs; i >= 1; i--) {
+        const x = V.headX - i * V.spacing;
+        const y = hy + Math.sin(g.t * 4 + i * 0.7) * R * 0.22;
+        ctx.fillStyle = `hsl(${196 + i * 7}, 100%, ${62 - i * 1.5}%)`;
+        ctx.beginPath(); ctx.arc(x, y, V.spacing * 0.62, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // orbs
+      ctx.globalCompositeOperation = 'lighter';
+      g.orbs.forEach(o => {
+        const urgent = o.x < V.headX + V.W * HOT_FRAC * 0.45;
+        const hot = o.x < V.headX + V.W * HOT_FRAC;
+        const sp = urgent ? V.glow.red : hot ? V.glow.amber : V.glow.cyan;
+        ctx.drawImage(sp, o.x - R * 1.6, o.y - R * 1.6, R * 3.2, R * 3.2);
+      });
+      ctx.globalCompositeOperation = 'source-over';
+      g.orbs.forEach(o => {
+        const urgent = o.x < V.headX + V.W * HOT_FRAC * 0.45;
+        const hot = o.x < V.headX + V.W * HOT_FRAC;
+        ctx.beginPath(); ctx.arc(o.x, o.y, R * 0.78, 0, Math.PI * 2);
+        ctx.fillStyle = urgent ? '#ff3b5c' : hot ? '#ffb14a' : '#3ff6ff';
+        ctx.fill();
+        ctx.fillStyle = '#070816';
+        ctx.font = `bold ${Math.round(R * 1.0)}px "Courier New", monospace`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(o.letter, o.x, o.y + 1);
+      });
+
+      // comet head
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(V.glow.head, V.headX - 26, hy - 26, 52, 52);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.beginPath(); ctx.arc(V.headX, hy, 7, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+
+      // particles and pops
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of g.parts) {
+        ctx.fillStyle = `rgba(${p.rgb},${Math.max(0, p.life)})`;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 2 + p.life * 2.5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = 'bold 16px "Courier New", monospace';
+      for (const p of g.pops) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, p.life));
+        ctx.fillStyle = p.color;
+        ctx.fillText(p.text, p.x, p.y);
+      }
+      ctx.globalAlpha = 1;
+
+      if (g.flash > 0) {
+        ctx.fillStyle = `rgba(255,59,92,${g.flash * 0.22})`;
+        ctx.fillRect(-10, -10, V.W + 20, V.H + 20);
+      }
+      ctx.restore();
+    };
+
+    // read-only state for bots and tests
+    const publish = () => {
+      window.__game = {
+        phase: run.phase,
+        score: run.score,
+        combo: run.combo,
+        segs: run.segs,
+        orbs: run.phase === 'playing' ? run.orbs.map(o => ({ letter: o.letter, x: Math.round(V.off.x + o.x), y: Math.round(V.off.y + o.y) })) : [],
+        head: { x: Math.round(V.off.x + V.headX), y: Math.round(V.off.y + V.laneY[1]) },
+      };
+    };
+
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      step(dt);
+      draw();
+      publish();
+      raf = requestAnimationFrame(frame);
+    };
+
+    const onKey = e => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (/^[a-z]$/i.test(e.key)) press(e.key.toUpperCase());
+    };
+    layout();
+    publish();
+    window.addEventListener('resize', layout);
+    window.addEventListener('keydown', onKey);
+    raf = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', layout);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const mult = 1 + Math.min(4, Math.floor(hud.combo / 4));
+  const pool = POOLS[stage];
+  return (
+    <>
+      <div className="hdr">
+        <div>
+          <div className="lbl">SCORE</div>
+          <div className="big" data-testid="score">{hud.score}</div>
+        </div>
+        <div className="mid">
+          <div className="lbl">COMBO {hud.combo >= 4 ? `x${mult}` : ''}</div>
+          <div className="big" data-testid="combo">{hud.combo}</div>
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          <div className="lbl">BEST</div>
+          <div className="big">{best}</div>
+        </div>
+      </div>
+      <div className="stage" ref={stageRef}>
+        <canvas ref={cvRef} />
+      </div>
+      <div className="pad" data-testid="pad">
+        {KEYS.map(ch => (
+          <button
+            key={ch}
+            data-testid={`key-${ch}`}
+            className={`key${pool.includes(ch) ? '' : ' off'}`}
+            onPointerDown={e => { e.preventDefault(); api.current.press && api.current.press(ch); }}
+          >{ch}</button>
+        ))}
+      </div>
+      {phase !== 'playing' && (
+        <div className="overlay">
+          <div className="card">
+            {phase === 'menu' ? (
+              <>
+                <h1>TAIL TYPIST</h1>
+                <p>Type the letter on each orb before it reaches the comet.</p>
+                <p className="hint">Keys, or tap the pad. Catches grow your tail; leaks shorten it.</p>
+                <button data-testid="start-btn" onClick={() => api.current.start()}>START</button>
+              </>
+            ) : (
+              <>
+                <h1>TAIL LOST</h1>
+                <div className="stats">Score <b>{result.score}</b></div>
+                <div className="stats">Best <b>{best}</b></div>
+                <div className="new">{result.newBest ? 'NEW BEST' : ''}</div>
+                <button data-testid="start-btn" onClick={() => api.current.start()}>PLAY AGAIN</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
