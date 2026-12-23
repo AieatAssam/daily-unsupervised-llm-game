@@ -1,0 +1,572 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Core Sync</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #070816; overflow: hidden; }
+  body { font-family: "Courier New", Courier, monospace; color: #e8f7ff; user-select: none; -webkit-user-select: none; }
+  #root { position: fixed; inset: 0; display: flex; flex-direction: column; touch-action: none; }
+  .hdr { flex: 0 0 auto; height: 58px; display: flex; align-items: center; justify-content: space-between; padding: 0 14px; box-sizing: border-box; text-shadow: 0 0 8px rgba(63,246,255,.7); }
+  .lbl { font-size: 11px; letter-spacing: 2px; opacity: .65; }
+  .big { font-size: 22px; font-weight: 700; line-height: 1.1; }
+  .mid { text-align: center; }
+  .stage { position: relative; flex: 1 1 auto; min-height: 200px; overflow: hidden; touch-action: none; }
+  .stage canvas { position: absolute; left: 0; top: 0; display: block; touch-action: none; }
+  .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(5,5,16,.55); pointer-events: none; }
+  .card { pointer-events: auto; text-align: center; max-width: 320px; margin: 0 16px; padding: 22px 20px; border-radius: 14px; background: rgba(12,14,40,.94); border: 1px solid rgba(63,246,255,.45); box-shadow: 0 0 28px rgba(63,246,255,.25); }
+  .card h1 { margin: 0 0 10px; font-size: 26px; letter-spacing: 3px; color: #3ff6ff; text-shadow: 0 0 12px rgba(63,246,255,.8); }
+  .card p { margin: 8px 0; font-size: 14px; line-height: 1.45; }
+  .card .hint { font-size: 12px; opacity: .7; }
+  .card .stats { font-size: 16px; margin: 6px 0; }
+  .card .new { height: 20px; color: #ffb13b; font-weight: 700; letter-spacing: 2px; }
+  .card button { margin-top: 10px; min-width: 180px; min-height: 48px; padding: 0 22px; font: inherit; font-size: 17px; font-weight: 700; letter-spacing: 2px; color: #070816; background: linear-gradient(90deg,#3ff6ff,#ff4fd8); border: 0; border-radius: 10px; cursor: pointer; box-shadow: 0 0 18px rgba(63,246,255,.5); touch-action: manipulation; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Three bonding colours. Index is stored; name is published for bots.
+const COLORS = [
+  { name: 'CYAN', hex: '#3ff6ff', rgb: '63,246,255' },
+  { name: 'MAGENTA', hex: '#ff4fd8', rgb: '255,79,216' },
+  { name: 'AMBER', hex: '#ffb13b', rgb: '255,177,59' },
+];
+const BEST_KEY = 'arcade.2026-12-23.best';
+// Timing windows, in beats either side of the moment the ring meets the core.
+const PERFECT = 0.09;
+const GOOD = 0.2;
+const SLOT_F = [0.22, 0.5, 0.78];   // atom tray slots, fraction of width
+const CORE_F = 0.34;                // core centre, fraction of height
+const TRAY_F = 0.78;                // tray row, fraction of height
+const VENT_H = 52;
+
+// Difficulty ramps with run time t (seconds).
+const bpmAt = t => Math.min(138, 84 + t * 0.9);
+const spawnEvery = t => Math.max(1.25, 2.3 - t * 0.02);
+const fuseAt = t => Math.max(4.2, 6.5 - t * 0.04);
+const targetDurAt = t => (t < 30 ? 6 : 4.5);
+
+function App() {
+  const cvRef = useRef(null);
+  const stageRef = useRef(null);
+  const api = useRef({});
+  const [phase, setPhase] = useState('menu');
+  const [hud, setHud] = useState({ score: 0, lives: 3, combo: 0 });
+  const [best, setBest] = useState(() => Number(localStorage.getItem(BEST_KEY)) || 0);
+  const [over, setOver] = useState({ score: 0, newBest: false });
+
+  useEffect(() => {
+    const cv = cvRef.current;
+    const stage = stageRef.current;
+    const ctx = cv.getContext('2d');
+    const L = { W: 0, H: 0, cx: 0, cy: 0, R: 56, slots: [], ventY: 0, bg: null };
+    const G = {
+      phase: 'menu', t: 0, score: 0, combo: 0, lives: 3,
+      p: 0, interval: 60 / 84, target: 0, targetT: 6, spawnT: 0.8,
+      slots: [null, null, null], spawned: 0, drag: null,
+      parts: [], pops: [], shake: 0, flash: 0, beat: 0, hintT: 0, hudKey: '',
+    };
+    let dpr = 1;
+    let last = performance.now();
+    let raf = 0;
+    let actx = null;
+
+    const rnd = n => Math.floor(Math.random() * n);
+    const offset = () => (G.p > 0.5 ? G.p - 1 : G.p); // signed beats; 0 = ring meets core
+
+    function layout() {
+      const r = stage.getBoundingClientRect();
+      L.W = r.width;
+      L.H = r.height;
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      cv.width = Math.round(L.W * dpr);
+      cv.height = Math.round(L.H * dpr);
+      cv.style.width = L.W + 'px';
+      cv.style.height = L.H + 'px';
+      L.cx = L.W / 2;
+      L.cy = L.H * CORE_F;
+      L.R = Math.max(40, Math.min(L.W * 0.15, L.H * 0.1, 64));
+      L.slots = SLOT_F.map(f => ({ x: L.W * f, y: L.H * TRAY_F }));
+      L.ventY = L.H - VENT_H;
+      L.bg = ctx.createLinearGradient(0, 0, 0, L.H);
+      L.bg.addColorStop(0, '#0d0b2a');
+      L.bg.addColorStop(1, '#070816');
+    }
+
+    function ensureAudio() {
+      if (!actx) {
+        try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; }
+      }
+      if (actx && actx.state === 'suspended') actx.resume();
+    }
+    function tone(f, dur, type, vol, slideTo) {
+      if (!actx) return;
+      const t0 = actx.currentTime;
+      const o = actx.createOscillator();
+      const g = actx.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(f, t0);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+      g.gain.setValueAtTime(vol, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g);
+      g.connect(actx.destination);
+      o.start(t0);
+      o.stop(t0 + dur);
+    }
+
+    function burst(x, y, rgb, n, speed) {
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const v = speed * (0.3 + Math.random() * 0.7);
+        G.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1, rgb, s: 2 + Math.random() * 2.5 });
+      }
+    }
+    const pop = (x, y, text, color) => G.pops.push({ x, y, text, color, life: 1 });
+
+    function endGame() {
+      G.phase = 'over';
+      G.drag = null;
+      const prev = Number(localStorage.getItem(BEST_KEY)) || 0;
+      const newBest = G.score > prev;
+      const top = Math.max(prev, G.score);
+      localStorage.setItem(BEST_KEY, String(top));
+      setBest(top);
+      setOver({ score: G.score, newBest });
+      setPhase('over');
+    }
+
+    function loseLife(why, x, y) {
+      G.lives--;
+      G.combo = 0;
+      G.shake = 0.35;
+      G.flash = 0.6;
+      pop(x, y, why, '#ff3b5c');
+      burst(x, y, '255,59,92', 20, 200);
+      tone(180, 0.35, 'sawtooth', 0.07, 60);
+      if (G.lives <= 0) endGame();
+    }
+
+    function removeAtom(a) {
+      const i = G.slots.indexOf(a);
+      if (i >= 0) G.slots[i] = null;
+      G.spawnT = Math.max(G.spawnT, 0.5);
+      if (G.drag && G.drag.atom === a) G.drag = null;
+    }
+
+    function resolveDrop(a) {
+      removeAtom(a);
+      const cx = L.cx, top = L.cy - L.R - 22;
+      const ao = Math.abs(offset());
+      if (ao > GOOD) return loseLife('OFF BEAT', cx, top);
+      if (a.color !== G.target) return loseLife('WRONG MATCH', cx, top);
+      const perfect = ao <= PERFECT;
+      const mult = 1 + Math.min(3, Math.floor(G.combo / 4));
+      const pts = (perfect ? 100 : 50) * mult;
+      G.score += pts;
+      G.combo++;
+      const col = COLORS[a.color];
+      pop(cx, top, `${perfect ? 'PERFECT' : 'GOOD'} +${pts}`, col.hex);
+      if (G.combo % 5 === 0) pop(cx, L.cy + L.R + 44, `COMBO ${G.combo}`, '#ffffff');
+      burst(cx, L.cy, col.rgb, perfect ? 36 : 20, 240);
+      tone(perfect ? 880 : 660, 0.18, 'triangle', 0.1, perfect ? 1320 : 990);
+    }
+
+    function vent(a) {
+      removeAtom(a);
+      G.combo = 0;
+      pop(L.cx, L.ventY - 10, 'VENTED · combo lost', '#9fb3ff');
+      burst(L.cx, L.ventY + VENT_H / 2, '159,179,255', 10, 120);
+      tone(260, 0.12, 'square', 0.04, 180);
+    }
+
+    function spawn() {
+      const free = G.slots.indexOf(null);
+      if (free < 0) return;
+      // First atom always matches so the first point comes fast.
+      const matchOdds = G.spawned === 0 ? 1 : 0.5;
+      let color = G.target;
+      if (Math.random() > matchOdds) {
+        const others = [0, 1, 2].filter(c => c !== G.target);
+        color = others[rnd(others.length)];
+      }
+      G.slots[free] = { id: G.spawned + 1, color, life: fuseAt(G.t), maxLife: fuseAt(G.t), age: 0, dragging: false };
+      G.spawned++;
+      G.spawnT = spawnEvery(G.t);
+    }
+
+    function start() {
+      ensureAudio();
+      Object.assign(G, {
+        phase: 'playing', t: 0, score: 0, combo: 0, lives: 3,
+        p: 0, interval: 60 / bpmAt(0), target: rnd(3), targetT: targetDurAt(0), spawnT: 0.8,
+        slots: [null, null, null], spawned: 0, drag: null,
+        parts: [], pops: [], shake: 0, flash: 0, beat: 0, hintT: 0,
+      });
+      G.hudKey = '';
+      setPhase('playing');
+      setHud({ score: 0, lives: 3, combo: 0 });
+    }
+    api.current.start = start;
+
+    function update(dt) {
+      for (const p of G.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.97; p.vy *= 0.97; p.life -= dt * 1.6; }
+      G.parts = G.parts.filter(p => p.life > 0);
+      for (const q of G.pops) { q.y -= 36 * dt; q.life -= dt * 1.1; }
+      G.pops = G.pops.filter(q => q.life > 0);
+      G.shake = Math.max(0, G.shake - dt);
+      G.flash = Math.max(0, G.flash - dt * 2.5);
+      G.beat = Math.max(0, G.beat - dt * 4);
+      G.hintT += dt;
+      for (const s of G.slots) if (s) { s.age += dt; }
+      if (G.phase !== 'playing') return;
+
+      G.t += dt;
+      G.interval = 60 / bpmAt(G.t);
+      G.p += dt / G.interval;
+      if (G.p >= 1) { G.p -= 1; G.beat = 1; tone(1500, 0.025, 'square', 0.015); }
+
+      G.targetT -= dt;
+      if (G.targetT <= 0) {
+        G.target = (G.target + 1 + rnd(2)) % 3;
+        G.targetT = targetDurAt(G.t);
+        G.flash = 0.25;
+        tone(520, 0.1, 'sine', 0.06, 780);
+      }
+
+      if (G.slots.includes(null)) {
+        G.spawnT -= dt;
+        if (G.spawnT <= 0) spawn();
+      }
+
+      for (let i = 0; i < G.slots.length; i++) {
+        const a = G.slots[i];
+        if (!a || a.dragging) continue;
+        a.life -= dt;
+        if (a.life <= 0) {
+          G.slots[i] = null;
+          G.spawnT = Math.max(G.spawnT, 0.5);
+          loseLife('DECAYED', L.slots[i].x, L.slots[i].y - 40);
+          if (G.phase !== 'playing') return;
+        }
+      }
+      // Dragged atoms keep decaying too: a long hover is a risk.
+      if (G.drag) {
+        const a = G.drag.atom;
+        a.life -= dt;
+        if (a.life <= 0) {
+          removeAtom(a);
+          loseLife('DECAYED', G.drag.x, G.drag.y);
+          if (G.phase !== 'playing') return;
+        }
+      }
+
+      const key = `${G.score}|${G.lives}|${G.combo}`;
+      if (key !== G.hudKey) {
+        G.hudKey = key;
+        setHud({ score: G.score, lives: G.lives, combo: G.combo });
+      }
+    }
+
+    function drawAtom(x, y, colorIdx, scale, life, maxLife) {
+      const col = COLORS[colorIdx];
+      const r = 24 * scale;
+      ctx.save();
+      ctx.shadowColor = `rgba(${col.rgb},0.9)`;
+      ctx.shadowBlur = 14;
+      const g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, 2, x, y, r);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.35, col.hex);
+      g.addColorStop(1, `rgba(${col.rgb},0.25)`);
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      if (life !== undefined) {
+        const frac = Math.max(0, life / maxLife);
+        ctx.strokeStyle = frac < 0.35 ? '#ff3b5c' : 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 6, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+        ctx.stroke();
+      }
+    }
+
+    function draw() {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.save();
+      if (G.shake > 0) {
+        const m = G.shake * 14;
+        ctx.translate((Math.random() - 0.5) * m, (Math.random() - 0.5) * m);
+      }
+      ctx.fillStyle = L.bg;
+      ctx.fillRect(-20, -20, L.W + 40, L.H + 40);
+
+      const col = COLORS[G.target];
+      const { cx, cy, R } = L;
+      const off = offset();
+      const ao = Math.abs(off);
+
+      // Core halo and beat flash
+      const halo = ctx.createRadialGradient(cx, cy, R * 0.5, cx, cy, R * 2.4);
+      halo.addColorStop(0, `rgba(${col.rgb},${0.28 + G.beat * 0.25})`);
+      halo.addColorStop(1, `rgba(${col.rgb},0)`);
+      ctx.fillStyle = halo;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 2.4, 0, Math.PI * 2); ctx.fill();
+
+      // Approach ring: shrinks onto the core over the last half-beat
+      if (off < 0) {
+        const rr = R + 110 * (-off) * 2;
+        const near = 1 - ao * 2;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = ao <= PERFECT ? '#ffffff' : `rgba(${col.rgb},${0.35 + 0.6 * near})`;
+        ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+      }
+      // Contact pulse
+      if (G.beat > 0) {
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = `rgba(${col.rgb},${G.beat * 0.7})`;
+        ctx.beginPath(); ctx.arc(cx, cy, R + (1 - G.beat) * 46, 0, Math.PI * 2); ctx.stroke();
+      }
+
+      // Core
+      const cg = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.3, 4, cx, cy, R);
+      cg.addColorStop(0, '#ffffff');
+      cg.addColorStop(0.3, col.hex);
+      cg.addColorStop(1, `rgba(${col.rgb},0.3)`);
+      ctx.fillStyle = cg;
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = col.hex;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, cy, R + 4, 0, Math.PI * 2); ctx.stroke();
+
+      // Labels under the core
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 13px "Courier New", monospace';
+      ctx.fillStyle = col.hex;
+      ctx.fillText(`MATCH ${col.name}`, cx, cy + R + 22);
+      const barW = 120;
+      const frac = Math.max(0, G.targetT / targetDurAt(G.t));
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(cx - barW / 2, cy + R + 34, barW, 3);
+      ctx.fillStyle = col.hex;
+      ctx.fillRect(cx - barW / 2, cy + R + 34, barW * frac, 3);
+
+      // Timing read-out while an atom hovers over the core
+      if (G.drag && Math.hypot(G.drag.x - cx, G.drag.y - cy) <= R + 40) {
+        let txt = 'NOW';
+        let c = '#ffffff';
+        if (ao > PERFECT) { txt = off < 0 ? 'EARLY' : 'LATE'; c = '#ffb13b'; }
+        ctx.font = 'bold 14px "Courier New", monospace';
+        ctx.fillStyle = c;
+        ctx.fillText(txt, cx, cy + R + 52);
+      }
+
+      // Tray slots
+      for (let i = 0; i < 3; i++) {
+        const s = L.slots[i];
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(s.x, s.y, 32, 0, Math.PI * 2); ctx.stroke();
+        const a = G.slots[i];
+        if (a && !a.dragging) {
+          drawAtom(s.x, s.y, a.color, Math.min(1, a.age * 5), a.life, a.maxLife);
+        }
+      }
+      if (G.drag) {
+        const a = G.drag.atom;
+        drawAtom(G.drag.x, G.drag.y, a.color, 1.1, a.life, a.maxLife);
+      }
+
+      // Vent strip
+      ctx.fillStyle = 'rgba(159,179,255,0.08)';
+      ctx.fillRect(0, L.ventY, L.W, VENT_H);
+      ctx.strokeStyle = 'rgba(159,179,255,0.35)';
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.moveTo(0, L.ventY + 0.5); ctx.lineTo(L.W, L.ventY + 0.5); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#9fb3ff';
+      ctx.font = '12px "Courier New", monospace';
+      ctx.fillText('VENT · discards atom, breaks combo', cx, L.ventY + VENT_H / 2);
+
+      // Hint for the first few seconds
+      if (G.phase === 'playing' && G.hintT < 9 && !G.drag) {
+        ctx.fillStyle = 'rgba(232,247,255,0.7)';
+        ctx.font = 'bold 12px "Courier New", monospace';
+        ctx.fillText('DRAG A MATCHING ATOM ONTO THE CORE', cx, L.H * 0.6);
+        ctx.fillText('LET GO AS THE RING MEETS IT', cx, L.H * 0.6 + 18);
+      }
+
+      // Particles and pops
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of G.parts) {
+        ctx.fillStyle = `rgba(${p.rgb},${Math.max(0, p.life)})`;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.s * (0.5 + p.life * 0.5), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.font = 'bold 15px "Courier New", monospace';
+      for (const q of G.pops) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, q.life));
+        ctx.fillStyle = q.color;
+        ctx.fillText(q.text, q.x, q.y);
+      }
+      ctx.globalAlpha = 1;
+
+      if (G.flash > 0) {
+        ctx.fillStyle = `rgba(255,59,92,${G.flash * 0.18})`;
+        ctx.fillRect(-20, -20, L.W + 40, L.H + 40);
+      }
+      ctx.restore();
+    }
+
+    // Read-only state for bots and tests. Page coordinates; no functions.
+    function publish() {
+      const r = cv.getBoundingClientRect();
+      const ox = r.left, oy = r.top;
+      const off = offset();
+      window.__game = {
+        phase: G.phase,
+        score: G.score,
+        lives: G.lives,
+        combo: G.combo,
+        target: COLORS[G.target].name,
+        beat: { offset: Math.round(off * 1000) / 1000, interval: Math.round(G.interval * 1000) / 1000 },
+        reactor: { x: ox + L.cx, y: oy + L.cy, r: L.R },
+        vent: { x: ox + L.cx, y: oy + L.ventY + VENT_H / 2, w: L.W, h: VENT_H },
+        atoms: G.slots.map((a, i) => (a ? {
+          color: COLORS[a.color].name,
+          x: ox + L.slots[i].x,
+          y: oy + L.slots[i].y,
+          dragging: a.dragging,
+        } : null)).filter(Boolean),
+        drag: G.drag ? { color: COLORS[G.drag.atom.color].name, x: ox + G.drag.x, y: oy + G.drag.y } : null,
+      };
+    }
+
+    // Pointer input: one code path for mouse and touch.
+    const ptr = e => {
+      const r = cv.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    const onDown = e => {
+      ensureAudio();
+      if (G.phase !== 'playing' || G.drag) return;
+      const { x, y } = ptr(e);
+      let pick = null;
+      let bd = 36;
+      G.slots.forEach((a, i) => {
+        if (!a || a.dragging) return;
+        const d = Math.hypot(x - L.slots[i].x, y - L.slots[i].y);
+        if (d < bd) { bd = d; pick = a; }
+      });
+      if (!pick) return;
+      pick.dragging = true;
+      G.drag = { atom: pick, x, y };
+      cv.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    };
+    const onMove = e => {
+      if (!G.drag) return;
+      const { x, y } = ptr(e);
+      G.drag.x = x;
+      G.drag.y = y;
+    };
+    const onUp = e => {
+      if (!G.drag) return;
+      const { x, y } = ptr(e);
+      const a = G.drag.atom;
+      a.dragging = false;
+      G.drag = null;
+      if (G.phase !== 'playing') return;
+      if (Math.hypot(x - L.cx, y - L.cy) <= L.R + 40) resolveDrop(a);
+      else if (y >= L.ventY) vent(a);
+      // else: released in open space, atom returns to its slot for free
+    };
+    cv.addEventListener('pointerdown', onDown);
+    cv.addEventListener('pointermove', onMove);
+    cv.addEventListener('pointerup', onUp);
+    cv.addEventListener('pointercancel', onUp);
+
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      update(dt);
+      draw();
+      publish();
+      raf = requestAnimationFrame(frame);
+    };
+
+    layout();
+    publish();
+    window.addEventListener('resize', layout);
+    raf = requestAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', layout);
+      cv.removeEventListener('pointerdown', onDown);
+      cv.removeEventListener('pointermove', onMove);
+      cv.removeEventListener('pointerup', onUp);
+      cv.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
+
+  return (
+    <>
+      <div className="hdr">
+        <div>
+          <div className="lbl">SCORE</div>
+          <div className="big" data-testid="score">{hud.score}</div>
+        </div>
+        <div className="mid">
+          <div className="lbl">LIVES</div>
+          <div className="big" data-testid="lives">{'●'.repeat(hud.lives)}{'○'.repeat(Math.max(0, 3 - hud.lives))}</div>
+        </div>
+        <div className="mid">
+          <div className="lbl">COMBO</div>
+          <div className="big" data-testid="combo">{hud.combo}</div>
+        </div>
+        <div style={{ textAlign: 'right' }}>
+          <div className="lbl">BEST</div>
+          <div className="big">{best}</div>
+        </div>
+      </div>
+      <div className="stage" ref={stageRef}>
+        <canvas ref={cvRef} />
+      </div>
+      {phase !== 'playing' && (
+        <div className="overlay">
+          <div className="card">
+            {phase === 'menu' ? (
+              <>
+                <h1>CORE SYNC</h1>
+                <p>Drag a matching atom onto the core. Let go as the ring meets it.</p>
+                <p className="hint">Off-beat or wrong colour costs a life. Tray atoms decay. Drop in the vent to discard one.</p>
+                <button data-testid="start-btn" onClick={() => api.current.start()}>START</button>
+              </>
+            ) : (
+              <>
+                <h1>CORE LOST</h1>
+                <div className="stats">Score <b>{over.score}</b></div>
+                <div className="stats">Best <b>{best}</b></div>
+                <div className="new">{over.newBest ? 'NEW BEST' : ''}</div>
+                <button data-testid="start-btn" onClick={() => api.current.start()}>PLAY AGAIN</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
