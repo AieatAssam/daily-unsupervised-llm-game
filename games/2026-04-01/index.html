@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #080010; overflow: hidden; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -179,6 +185,7 @@
           _nextId = 0;
           g.phase = 'playing';
           g.score = 0;
+          g.time = 0;
           g.lives = 3;
           g.spawnTimer = 0;
           g.spawnInterval = 4.8;
@@ -194,10 +201,7 @@
 
         // ── Input ─────────────────────────────────────────────────────────
         const onInput = (clientX, clientY) => {
-          if (g.phase === 'start' || g.phase === 'dead') {
-            startGame();
-            return;
-          }
+          if (g.phase !== 'playing') return;
           const rect = canvas.getBoundingClientRect();
           const sx = canvas.width / rect.width;
           const sy = canvas.height / rect.height;
@@ -248,9 +252,20 @@
         let rafId;
         let lastT = 0;
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', dead: 'over' }[g.phase] || 'playing'; },
+          get score() { return Math.floor(g.score); },
+          get tops() { return g.tops.map(t => ({ x: t.x / canvas.width, y: t.y / canvas.height, spin: t.spin })); },
+        };
         const loop = (t) => {
+          startBtn.hidden = g.phase === 'playing';
+          startBtn.textContent = g.phase === 'dead' ? 'RETRY' : 'START';
           rafId = requestAnimationFrame(loop);
-          const dt = Math.min((t - lastT) / 1000, 0.05);
+          const dt = Math.min((t - lastT) / 1000, 0.1);
           lastT = t;
 
           const W = canvas.width;
@@ -259,7 +274,8 @@
           // ── Update ──────────────────────────────────────────────────────
           if (g.phase === 'playing') {
             // Score: 10 pts/sec × active tops bonus
-            g.score += dt * 10 * (1 + g.tops.length * 0.6);
+            g.time += dt;
+            if (g.time > 1) g.score += dt * 10 * (1 + g.tops.length * 0.6);
 
             g.spawnTimer += dt;
             g.diffTimer += dt;
@@ -346,6 +362,7 @@
                   g.highScore = finalScore;
                   localStorage.setItem(LS_KEY, finalScore.toString());
                 }
+                localStorage.setItem('arcade.2026-04-01.best', String(Math.max(g.highScore, finalScore)));
               }
             }
 
@@ -671,9 +688,6 @@
             ctx.shadowColor = '#ff7310';
             ctx.shadowBlur = 18 + pulse * 22;
             ctx.font = `bold ${btnSize}px "Courier New", monospace`;
-            const btnY = g.phase === 'start' ? cy + 158 : cy + 120;
-            const btnText = g.phase === 'start' ? '[ CLICK TO START ]' : '[ CLICK TO RETRY ]';
-            ctx.fillText(btnText, W / 2, btnY);
             ctx.shadowBlur = 0;
           }
         };

@@ -14,7 +14,8 @@
     @keyframes neonPulse { 0%,100%{opacity:.85} 50%{opacity:1;filter:brightness(1.4)} }
     @keyframes fadeIn { from{opacity:0;transform:translateY(-15px)} to{opacity:1;transform:translateY(0)} }
     @keyframes fadeInFast { from{opacity:0} to{opacity:1} }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -261,7 +262,7 @@
         grid:ld.grid, size:ld.size, src:ld.src, snk:ld.snk,
         connected:getConnected(ld.grid,ld.size,ld.src),
         solved:false, solveFlash:0,
-        time:Math.max(20, 45-lvl*2),
+        time:Math.max(18, ({4:26, 5:34, 6:40})[ld.size]-lvl), // a bigger board gets more time
         particles:[], phase:'playing',
       });
       emit();
@@ -278,6 +279,7 @@
             S.phase='gameover';
             clearInterval(timerId);
             if (S.score>S.hi) { S.hi=S.score; localStorage.setItem('neonConduitHi',S.score); }
+            localStorage.setItem('arcade.2026-04-06.best', String(S.hi));
           } else {
             startLevel(S.level);
           }
@@ -295,7 +297,6 @@
     }
 
     function handleInteract(clientX, clientY) {
-      if (S.phase==='menu'||S.phase==='gameover') { startGame(); return; }
       if (S.phase!=='playing'||S.solved) return;
 
       const rect = canvas.getBoundingClientRect();
@@ -343,6 +344,19 @@
     }
 
     // Event listeners on canvas
+    window.__game = {
+      get phase() { return S.phase === 'gameover' ? 'over' : S.phase; },
+      get score() { return S.score; },
+      get level() { return S.level; },
+      // The tiles of the laid-out route that still point the wrong way, and how many taps each needs.
+      get turns() {
+        if (!S.grid || S.solved) return [];
+        return S.grid.flatMap((row, r) => row.map((cell, c) => {
+          const n = PIPE_CONNS[cell.type].length;
+          return { x: (c + 0.5) / S.size, y: (r + 0.5) / S.size, taps: cell.correctRot === undefined ? 0 : (cell.correctRot - cell.rot + n) % n };
+        })).filter(t => t.taps);
+      },
+    };
     const onClick  = e => handleInteract(e.clientX, e.clientY);
     const onTouch  = e => { e.preventDefault(); handleInteract(e.touches[0].clientX,e.touches[0].clientY); };
     canvas.addEventListener('click',  onClick);
@@ -507,7 +521,7 @@
 
         {/* MENU */}
         {ui.phase==='menu' && (
-          <div style={overlayS} onClick={doStart}>
+          <div style={overlayS}>
             <h1 style={{
               fontSize:'clamp(2rem,9vw,4.5rem)',
               background:'linear-gradient(135deg,#00e5ff,#aa44ff,#00ff88)',
@@ -522,7 +536,7 @@
             <p style={{color:'#555',fontSize:'.85rem',marginBottom:32,textAlign:'center',padding:'0 20px'}}>
               Click / tap tiles to rotate · Race the clock · Chain levels for combo multipliers
             </p>
-            <button onClick={doStart} style={{
+            <button data-testid="start-btn" onClick={doStart} style={{
               ...btnS, padding:'14px 52px',
               background:'linear-gradient(135deg,#00e5ff,#0066ff)',
               color:'#000', boxShadow:'0 0 28px rgba(0,229,255,.5)',
@@ -536,7 +550,7 @@
 
         {/* GAME OVER */}
         {ui.phase==='gameover' && (
-          <div style={overlayS} onClick={doStart}>
+          <div style={overlayS}>
             <h2 style={{
               fontSize:'clamp(1.8rem,7vw,3.5rem)', color:'#ff4444',
               fontFamily:'Courier New,monospace', textShadow:'0 0 30px #ff4444',
@@ -553,7 +567,7 @@
                 ★ NEW HIGH SCORE! ★
               </p>
             )}
-            <button onClick={doStart} style={{
+            <button data-testid="start-btn" onClick={doStart} style={{
               ...btnS, marginTop:16, padding:'12px 44px',
               background:'linear-gradient(135deg,#ff4444,#ff8800)',
               color:'#fff', boxShadow:'0 0 24px rgba(255,68,68,.4)',

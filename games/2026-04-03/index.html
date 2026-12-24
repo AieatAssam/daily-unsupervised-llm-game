@@ -120,7 +120,8 @@
       0%   { opacity: 1; transform: translateX(-50%) scale(1.6); }
       100% { opacity: 0; transform: translateX(-50%) translateY(-60px) scale(0.9); }
     }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -280,11 +281,20 @@
         let live     = true;
         const bw     = CW / BUCKET_VALS.length;
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
         const tick = () => {
           if (!live) return;
           const g = gRef.current;
 
           /* Physics */
+          for (let n = stepsDue(); n > 0; n--) {
           for (let bi = g.balls.length - 1; bi >= 0; bi--) {
             const b = g.balls[bi];
             if (b.done) { g.balls.splice(bi, 1); continue; }
@@ -351,6 +361,7 @@
               if (g.ballsLeft === 0 && g.inflight === 0) {
                 const best = getBest();
                 if (finalScore > best) localStorage.setItem(LS_KEY, finalScore.toString());
+                localStorage.setItem('arcade.2026-04-03.best', String(Math.max(best, finalScore)));
                 setTimeout(() => {
                   setHud(h => ({ ...h, score: finalScore, best: Math.max(getBest(), finalScore) }));
                   setPhase('gameover');
@@ -375,6 +386,8 @@
             const f = g.floats[fi];
             f.y -= 1.3; f.life -= 0.016;
             if (f.life <= 0) g.floats.splice(fi, 1);
+          }
+
           }
 
           /* ── Draw ── */
@@ -551,6 +564,11 @@
       const cw   = Math.floor(CW * scale);
       const ch   = Math.floor(CH * scale);
 
+      window.__game = {
+        get phase() { return { start: 'menu', gameover: 'over' }[phase] || phase; },
+        get score() { return phase === 'start' ? 0 : gRef.current.score; },
+      };
+
       return (
         <div className="game-wrap" style={{ width: cw, height: ch }}>
           <canvas ref={canvasRef} width={CW} height={CH}
@@ -594,7 +612,7 @@
                   BEST: {best.toLocaleString()}
                 </div>
               )}
-              <button className="neon-btn" onClick={startGame}>PLAY</button>
+              <button data-testid="start-btn" className="neon-btn" onClick={startGame}>PLAY</button>
             </div>
           )}
 
@@ -609,7 +627,7 @@
                 ? <div className="high-label">✦ NEW HIGH SCORE ✦</div>
                 : <div className="high-label">BEST: {getBest().toLocaleString()}</div>
               }
-              <button className="neon-btn" onClick={startGame}>PLAY AGAIN</button>
+              <button data-testid="start-btn" className="neon-btn" onClick={startGame}>PLAY AGAIN</button>
             </div>
           )}
         </div>

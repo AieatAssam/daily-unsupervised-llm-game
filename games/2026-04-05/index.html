@@ -12,7 +12,8 @@
     body { background: #0a0010; overflow: hidden; font-family: 'Courier New', monospace; }
     canvas { display: block; }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -82,7 +83,8 @@
     }
 
     function makeGem(id, x) {
-      return { id, x, y: 80 + Math.random() * (CANVAS_H - 160), collected: false, pulse: 0 };
+      return { id, x, y: CANVAS_H / 2 + (Math.random() - 0.5) * 100, // the shape never leaves the middle, so neither do the gems
+               collected: false, pulse: 0 };
     }
 
     function makeParticle(x, y, color, vx, vy) {
@@ -163,7 +165,7 @@
           if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'KeyX' || e.code === 'KeyZ') {
             e.preventDefault();
             if (phase === 'playing') morph();
-            else if (phase === 'start' || phase === 'dead') startGame();
+            else if (e.code === 'Space' && !e.repeat) startGame();
           }
         };
         window.addEventListener('keydown', onKey);
@@ -177,7 +179,6 @@
         const onTouch = (e) => {
           e.preventDefault();
           if (phase === 'playing') morph();
-          else startGame();
         };
         canvas.addEventListener('touchstart', onTouch, { passive: false });
         return () => canvas.removeEventListener('touchstart', onTouch);
@@ -189,7 +190,6 @@
         if (!canvas) return;
         const onClick = () => {
           if (phase === 'playing') morph();
-          else startGame();
         };
         canvas.addEventListener('click', onClick);
         return () => canvas.removeEventListener('click', onClick);
@@ -201,11 +201,21 @@
         const canvas = canvasRef.current;
         const ctx = canvas.getContext('2d');
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
+        let pw = WIDE_W, ph = WIDE_H, px = PLAYER_X, py = H / 2;
         function loop() {
           rafRef.current = requestAnimationFrame(loop);
           const s = stateRef.current;
           if (!s) return;
 
+          for (let n = stepsDue(); n > 0; n--) {
           s.time++;
           s.bgHue = (s.bgHue + 0.3) % 360;
 
@@ -228,12 +238,12 @@
           const bounce = Math.sin(t * Math.PI) * 8;
           const targetW = s.isTall ? TALL_W : WIDE_W;
           const targetH = s.isTall ? TALL_H : WIDE_H;
-          const pw = targetW + bounce * (s.isTall ? -1 : 1);
-          const ph = targetH - bounce * (s.isTall ? -1 : 1);
+          pw = targetW + bounce * (s.isTall ? -1 : 1);
+          ph = targetH - bounce * (s.isTall ? -1 : 1);
 
           // Player bounds
-          const px = PLAYER_X;
-          const py = s.playerY;
+          px = PLAYER_X;
+          py = s.playerY;
 
           // Particle updates
           s.particles = s.particles.filter(p => p.life > 0);
@@ -319,12 +329,15 @@
             if (s.deathTimer > 90) {
               const hs = Math.max(s.score, parseInt(localStorage.getItem('neonMorphHighScore') || '0'));
               localStorage.setItem('neonMorphHighScore', String(hs));
+              localStorage.setItem('arcade.2026-04-05.best', String(hs));
               setHighScore(hs);
               setScore(s.score);
               setCombo(s.combo);
               setPhase('dead');
               return;
             }
+          }
+
           }
 
           // Update react display
@@ -560,16 +573,23 @@
         return () => cancelAnimationFrame(rafRef.current);
       }, [phase]);
 
+      window.__game = {
+        get phase() { return { start: 'menu', dead: 'over' }[phase] || phase; },
+        get score() { return phase === 'start' ? 0 : stateRef.current.score; },
+        get tall() { return stateRef.current?.isTall; },
+        get next() { const ob = stateRef.current?.obstacles.find(o => !o.passed); return ob && { needsTall: !ob.isSqueeze }; },
+      };
+
       return (
         <div style={{ position: 'relative', width: W, height: H }}>
           <canvas ref={canvasRef} width={W} height={H} style={{ display: 'block' }} />
 
           {/* START SCREEN */}
           {phase === 'start' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
               alignItems: 'center', justifyContent: 'center',
-              background: 'rgba(5,0,15,0.88)', cursor: 'pointer',
+              background: 'rgba(5,0,15,0.88)',
             }}>
               <div style={{ fontSize: 52, fontWeight: 900, letterSpacing: 4, fontFamily: 'Courier New',
                 background: 'linear-gradient(90deg,#ff00ff,#00ffff,#ff00ff)', WebkitBackgroundClip: 'text',
@@ -593,7 +613,7 @@
               <div style={{ color: '#888', fontSize: 13, marginBottom: 32, fontFamily: 'Courier New', textAlign: 'center' }}>
                 Click / Tap / Space to morph shape
               </div>
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 background: 'linear-gradient(135deg,#ff00ff,#00ffff)',
                 border: 'none', borderRadius: 8, padding: '16px 48px',
                 fontSize: 22, fontWeight: 900, color: '#000', cursor: 'pointer',
@@ -610,10 +630,10 @@
 
           {/* GAME OVER SCREEN */}
           {phase === 'dead' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
               alignItems: 'center', justifyContent: 'center',
-              background: 'rgba(5,0,15,0.88)', cursor: 'pointer',
+              background: 'rgba(5,0,15,0.88)',
             }}>
               <div style={{ fontSize: 48, fontWeight: 900, color: '#ff4444', fontFamily: 'Courier New',
                 textShadow: '0 0 20px #ff4444', marginBottom: 8 }}>GAME OVER</div>
@@ -623,7 +643,7 @@
               <div style={{ fontSize: 18, color: '#aaaaff', fontFamily: 'Courier New', marginBottom: 32 }}>
                 Best: <span style={{ color: '#ffff00' }}>{highScore}</span>
               </div>
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 background: 'linear-gradient(135deg,#ff00ff,#00ffff)',
                 border: 'none', borderRadius: 8, padding: '14px 40px',
                 fontSize: 20, fontWeight: 900, color: '#000', cursor: 'pointer',
