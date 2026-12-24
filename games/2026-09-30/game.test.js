@@ -1,151 +1,42 @@
-import { test, expect } from '@playwright/test';
-import {
-  assertInputResponds,
-  assertResponsiveAfterBurst,
-  assertMobilePlayable,
-  assertPerformanceTuned,
-} from '../../scripts/playability-harness.js';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-09-30 Sonar Drift', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-09-30/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
-
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const field = page.locator('[data-testid="play-field"]');
-    await expect(field).toBeVisible();
-    const box = await field.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(50);
-    expect(box.height).toBeGreaterThan(100);
-    await expect(page.locator('[data-testid="start-btn"]')).toBeVisible();
-    await expect(page.locator('[data-testid="canvas"]')).toBeVisible();
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    await expect(page.locator('[data-testid="level"]')).toBeVisible();
-    await expect(page.locator('[data-testid="combo"]')).toBeVisible();
-    await expect(page.locator('[data-testid="lives"]')).toBeVisible();
-    await expect(page.locator('[data-testid="energy"]')).toBeVisible();
-  });
-
-  test('controls produce observable game-state change', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(500);
-    await expect(page.locator('[data-testid="up-btn"]')).toBeVisible();
-
-    await assertInputResponds(page, { controls: 'arrows space click' });
-
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input and stays responsive', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(500);
-
-    const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'];
-    for (let i = 0; i < 30; i++) {
-      await page.keyboard.press(keys[i % keys.length]).catch(() => {});
-      await page.waitForTimeout(20);
+// The first step of the shortest way to any of the targets: n, s, e, w or null.
+const stepTowards = (page, kind) => page.evaluate(kind => {
+  const { cells, player, orbs, exit, hunters } = window.__game;
+  const goals = kind === 'hunter' ? hunters : orbs.length ? orbs : [exit];
+  const seen = new Set([player.x + ',' + player.y]);
+  const queue = [{ ...player, first: null }];
+  const steps = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] };
+  while (queue.length) {
+    const at = queue.shift();
+    if (at.first && goals.some(g => g.x === at.x && g.y === at.y)) return at.first;
+    for (const [dir, [dx, dy]] of Object.entries(steps)) {
+      const x = at.x + dx, y = at.y + dy;
+      if (cells[at.y][at.x][dir] || seen.has(x + ',' + y)) continue;
+      seen.add(x + ',' + y);
+      queue.push({ x, y, first: at.first || dir });
     }
-    const pingBtn = page.locator('[data-testid="ping-btn"]');
-    for (let i = 0; i < 10; i++) {
-      await pingBtn.click({ force: true, timeout: 1000 }).catch(() => {});
-      await page.waitForTimeout(20);
-    }
+  }
+  return null;
+}, kind);
+const KEYS = { n: 'ArrowUp', s: 'ArrowDown', e: 'ArrowRight', w: 'ArrowLeft' };
+const BUTTONS = { n: 'up-btn', s: 'down-btn', e: 'right-btn', w: 'left-btn' };
 
-    await page.waitForTimeout(500);
-    const startBtn = page.locator('[data-testid="start-btn"]');
-    if (await startBtn.isVisible().catch(() => false)) {
-      await startBtn.click();
-      await page.waitForTimeout(500);
-    }
-    await assertInputResponds(page, { controls: 'arrows space click' });
-    expect(errors).toHaveLength(0);
-  });
+const walk = async (page, kind, ms, mobile) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await page.evaluate(() => window.__game.phase !== 'playing')) return;
+    const dir = await stepTowards(page, kind);
+    if (dir && mobile) await page.getByTestId(BUTTONS[dir]).tap();
+    else if (dir) await page.keyboard.press(KEYS[dir]);
+    await page.waitForTimeout(110);
+  }
+};
 
-  test('game is mobile playable at 375px', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-09-30/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await assertMobilePlayable(page, {
-      controls: 'tap',
-      buttonSelector: '[data-testid="start-btn"]',
-    });
-
-    await page.waitForTimeout(500);
-
-    const upBtn = page.locator('[data-testid="up-btn"]');
-    const box = await upBtn.boundingBox();
-    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(40);
-    await upBtn.tap().catch(() => {});
-    await page.waitForTimeout(200);
-
-    const pingBtn = page.locator('[data-testid="ping-btn"]');
-    const pBox = await pingBtn.boundingBox();
-    expect(Math.min(pBox.width, pBox.height)).toBeGreaterThanOrEqual(40);
-    await pingBtn.tap().catch(() => {});
-    await page.waitForTimeout(200);
-
-    await expect(page.locator('[data-testid="play-field"]')).toBeVisible();
-
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.evaluate(() => {
-      localStorage.setItem('sonarDriftHighScore', '0');
-    });
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(500);
-
-    const keys = ['ArrowUp', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'Space'];
-    for (let i = 0; i < 25; i++) {
-      await page.keyboard.press(keys[i % keys.length]).catch(() => {});
-      await page.waitForTimeout(60);
-    }
-
-    const val = await page.evaluate(() => localStorage.getItem('sonarDriftHighScore'));
-    expect(val).not.toBeNull();
-    expect(parseInt(val)).toBeGreaterThanOrEqual(0);
-  });
-
-  test('game is performance tuned during play', async ({ page }) => {
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(1000);
-
-    for (let i = 0; i < 8; i++) {
-      await page.keyboard.press('ArrowUp').catch(() => {});
-      await page.waitForTimeout(30);
-      await page.keyboard.press('Space').catch(() => {});
-      await page.waitForTimeout(30);
-    }
-
-    await assertPerformanceTuned(page, { minFps: 30 });
-  });
+defineGameSuite({
+  id: '2026-09-30',
+  // Skilled play: collect the nearest orb, then head for the exit.
+  play: (page, { mobile }) => walk(page, 'orb', 10000, mobile),
+  // Losing: walk into the hunters until every life is gone.
+  lose: page => walk(page, 'hunter', 80000),
 });

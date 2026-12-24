@@ -4,7 +4,7 @@ defineGameSuite({
   id: '2026-10-13',
   // Skilled play: tilt towards the middle of the next gap, allowing for drift.
   play: async page => {
-    const end = Date.now() + 12000;
+    const end = Date.now() + 17000;
     let held = 0;
     while (Date.now() < end) {
       const g = await page.evaluate(() => window.__game);
