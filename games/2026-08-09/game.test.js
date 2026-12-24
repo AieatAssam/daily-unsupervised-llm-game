@@ -1,129 +1,65 @@
-import { test, expect } from '@playwright/test';
-import {
-  assertInputResponds,
-  assertMobilePlayable,
-  assertPerformanceTuned,
-} from '../../scripts/playability-harness.js';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-08-09 Neon Bastion', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-08-09/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
+// Drag through the points with the mouse, or with a real finger on a phone.
+const drag = async (page, mobile, points) => {
+  if (!mobile) {
+    await page.mouse.move(points[0].x, points[0].y);
+    await page.mouse.down();
+    for (const p of points.slice(1)) await page.mouse.move(p.x, p.y);
+    await page.mouse.up();
+    return;
+  }
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, p) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] });
+  await touch('touchStart', points[0]);
+  for (const p of points.slice(1)) await touch('touchMove', p);
+  await touch('touchEnd');
+  await cdp.detach();
+};
 
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    await expect(canvas).toBeVisible();
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(100);
-    expect(box.height).toBeGreaterThan(100);
-    await expect(page.locator('[data-testid="start-btn"]')).toBeVisible();
-    await expect(page.locator('[data-testid="arena"]')).toBeVisible();
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    await expect(page.locator('[data-testid="lives"]')).toBeVisible();
-  });
-
-  test('controls produce observable game-state change', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-
-    await assertInputResponds(page, {
-      controls: 'arrows / wasd / drag to steer',
-      target: null,
-    });
-
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input and stays responsive', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-
-    const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
-    for (let i = 0; i < 40; i++) {
-      await page.keyboard.press(keys[i % keys.length]).catch(() => {});
-      await page.waitForTimeout(20);
+const ARROWS = [['ArrowLeft', 'x', -1], ['ArrowRight', 'x', 1], ['ArrowUp', 'y', -1], ['ArrowDown', 'y', 1]];
+// Fly along the direction that `aim` gives, with the keys.
+const fly = async (page, aim, ms) => {
+  const held = new Set();
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const g = await page.evaluate(() => window.__game);
+    const dir = g.phase === 'playing' && g.enemies.length ? aim(g) : { x: 0, y: 0 };
+    for (const [key, axis, sign] of ARROWS) {
+      const want = dir[axis] * sign > 0.3;
+      if (want !== held.has(key)) {
+        await (want ? page.keyboard.down(key) : page.keyboard.up(key));
+        want ? held.add(key) : held.delete(key);
+      }
     }
-    await page.waitForTimeout(500);
+    if (g.phase !== 'playing') return;
+    await page.waitForTimeout(40);
+  }
+  for (const key of held) await page.keyboard.up(key);
+};
+const toNearest = g => g.enemies
+  .map(e => ({ x: e.x - g.ship.x, y: e.y - g.ship.y, d: Math.hypot(e.x - g.ship.x, e.y - g.ship.y) || 1 }))
+  .sort((a, b) => a.d - b.d).map(e => ({ x: e.x / e.d, y: e.y / e.d, d: e.d }))[0];
 
-    // Still alive and responsive after the burst
-    await assertInputResponds(page, {
-      controls: 'arrows / wasd / drag to steer',
-      target: null,
-    });
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game is mobile playable at 375px', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-08-09/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    // No overflow, >=40px tap targets, start tap produces observable change
-    await assertMobilePlayable(page, {
-      controls: 'tap',
-      buttonSelector: '[data-testid="start-btn"]',
-    });
-
-    // In-game drag on the arena also steers the ship
-    const arena = page.locator('[data-testid="arena"]');
-    const box = await arena.boundingBox();
-    if (box) {
-      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2).catch(() => {});
+defineGameSuite({
+  id: '2026-08-09',
+  // Skilled play: back away from the nearest enemy while the gun does its work.
+  play: async (page, { mobile }) => {
+    if (!mobile) {
+      return fly(page, g => {
+        const e = toNearest(g);
+        return e.d < 160 ? { x: -e.x, y: -e.y } : { x: 0, y: 0 };
+      }, 8000);
     }
-    await expect(page.locator('[data-testid="game-canvas"]')).toBeVisible();
-
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.evaluate(() => {
-      localStorage.setItem('neonBastion_highScore', '0');
-    });
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(4000);
-
-    const val = await page.evaluate(() => localStorage.getItem('neonBastion_highScore'));
-    expect(val).not.toBeNull();
-    expect(parseInt(val)).toBeGreaterThanOrEqual(0);
-  });
-
-  test('game is performance tuned during play', async ({ page }) => {
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-
-    const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
-    for (let i = 0; i < 8; i++) {
-      await page.keyboard.press(keys[i % keys.length]).catch(() => {});
-      await page.waitForTimeout(30);
+    const end = Date.now() + 9000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const x = g.arena.x + g.arena.w / 2, y = g.arena.y + g.arena.h / 2;
+      await drag(page, true, [{ x, y }, { x: x + 40, y }, { x, y: y + 40 }, { x: x - 40, y }, { x, y: y - 40 }]);
+      await page.waitForTimeout(100);
     }
-
-    await assertPerformanceTuned(page, { minFps: 30 });
-  });
+  },
+  // Losing: ram the nearest enemy.
+  lose: page => fly(page, toNearest, 85000),
 });

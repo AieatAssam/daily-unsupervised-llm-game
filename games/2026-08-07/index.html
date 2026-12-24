@@ -29,6 +29,7 @@
   canvas { display: block; width: 100%; height: 100%; }
   .power-bar-wrap { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); width: 220px; height: 10px; background: rgba(255,255,255,0.08); border-radius: 6px; overflow: hidden; z-index: 4; pointer-events: none; border: 1px solid rgba(255,255,255,0.15); }
   .power-bar-fill { height: 100%; background: linear-gradient(90deg, #2fffe0, #ffe27a, #ff2fd8); box-shadow: 0 0 10px #ff2fd8; }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -202,12 +203,12 @@ function GravitySlingshot() {
     const s = stateRef.current;
     audio.gameOver();
     setPhase('gameover');
-    if (s.score > highScore) {
+    if (s.score > (Number(localStorage.getItem(HS_KEY)) || 0)) {
       setHighScore(s.score);
       setIsNewBest(true);
-      localStorage.setItem(HS_KEY, String(s.score));
+      localStorage.setItem(HS_KEY, String(s.score)); localStorage.setItem('arcade.2026-08-07.best', String(s.score));
     } else {
-      localStorage.setItem(HS_KEY, String(Math.max(s.score, highScore)));
+      localStorage.setItem('arcade.2026-08-07.best', localStorage.getItem(HS_KEY) || '0');
     }
   };
 
@@ -379,17 +380,17 @@ function GravitySlingshot() {
             s.combo = 0;
             setCombo(0);
             audio.miss();
-            setPhase('aiming');
+            loseLife();
           }
 
           // stalled (very slow, stuck)
-          if (s.ball && Math.hypot(b.vx, b.vy) < 0.15 && s.trail.length > 10) {
+          if (s.ball && Math.hypot(b.vx, b.vy) < 0.15 && b.trail.length > 10) {
             spawnBurst(b.x, b.y, '#7d5fff', 10);
             s.ball = null;
             s.combo = 0;
             setCombo(0);
             audio.miss();
-            setPhase('aiming');
+            loseLife();
           }
         }
       }
@@ -539,6 +540,12 @@ function GravitySlingshot() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  window.__game = {
+    phase: phase === 'start' ? 'menu' : phase === 'gameover' ? 'over' : 'playing', score: score,
+    get aiming() { return stateRef.current.phase === 'aiming'; },
+    get launcher() { const r = canvasRef.current.getBoundingClientRect(), l = stateRef.current.launcher; return { x: r.left + l.x, y: r.top + l.y }; },
+    get target() { const r = canvasRef.current.getBoundingClientRect(), t = stateRef.current.target; return t && { x: r.left + t.x, y: r.top + t.y }; },
+  };
   return (
     <div ref={wrapRef} style={{ width: '100%', height: '100%', position: 'relative' }} data-testid="game-canvas">
       <canvas ref={canvasRef} data-testid="slingshot-canvas"></canvas>
@@ -571,7 +578,7 @@ function GravitySlingshot() {
           <div className="instructions">
             Drag back from the glowing launcher and release to fling your orb.<br />
             Slingshot around gravity wells to strike the teal target rings.<br />
-            Avoid the red hazard wells — they'll cost you a life.<br />
+            Every miss costs a life, and so do the red hazard wells.<br />
             Chain hits without missing for combo multipliers!
           </div>
         </div>
@@ -583,7 +590,7 @@ function GravitySlingshot() {
           {isNewBest && <div className="new-best">NEW BEST SCORE!</div>}
           <div className="final-score" data-testid="final-score">{score}</div>
           <div className="high-score" style={{ marginBottom: 20 }}>BEST: {highScore}</div>
-          <button className="btn" data-testid="restart-btn" onClick={startGame}>RETRY</button>
+          <button className="btn" data-testid="start-btn" onClick={startGame}>RETRY</button>
         </div>
       )}
     </div>
