@@ -9,6 +9,7 @@
   html, body { width:100%; height:100%; background:#030310; overflow:hidden; user-select:none; font-family:'Courier New',monospace; }
   #root { width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; }
   button { outline:none; }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -246,11 +247,7 @@ function App() {
     const py = (clientY - rect.top) * (CH / rect.height);
     return Math.floor(py / LANE_H);
   }
-  function handleClick(e) { fireLane(getClickLane(e.clientY)); }
-  function handleTouch(e) {
-    e.preventDefault();
-    fireLane(getClickLane(e.touches[0].clientY));
-  }
+  function handlePress(e) { fireLane(getClickLane(e.clientY)); }
 
   /* ── RAF game loop ─────────────────────────────────────────── */
   useEffect(() => {
@@ -333,6 +330,7 @@ function App() {
         const hs = parseInt(localStorage.getItem(LS_KEY)||'0');
         const newHs = Math.max(g.score, hs);
         localStorage.setItem(LS_KEY, newHs.toString());
+        localStorage.setItem('arcade.2026-07-25.best', String(newHs));
         playSound(audioRef.current, 'over');
         setUiHi(newHs); setUiScore(g.score); setUiLives(0); setUiCombo(0);
         setPhase('gameover');
@@ -462,6 +460,19 @@ function App() {
   const cw = Math.round(CW * scale);
   const ch = Math.round(CH * scale);
 
+  window.__game = {
+    phase: phase === 'playing' ? 'playing' : phase === 'gameover' ? 'over' : 'menu',
+    score: uiScore,
+    // The front enemy of each lane, or null; `ready` says whether that cannon can fire.
+    get lanes() {
+      const g = gRef.current;
+      return [0, 1, 2, 3, 4].map(i => ({
+        ready: !!g && g.cooldowns[i] <= 0,
+        front: g ? g.enemies.filter(e => e.lane === i).reduce((m, e) => Math.min(m, e.x), Infinity) : Infinity,
+      })).map(l => ({ ready: l.ready, front: Number.isFinite(l.front) ? l.front : null }));
+    },
+  };
+
   if (phase === 'start') {
     return (
       <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',height:'100%',gap:18}}>
@@ -479,7 +490,7 @@ function App() {
           <span style={{color:'#ff44ff'}}>⬡ Tank   50pt</span>
           <span style={{color:'#ffff44'}}>◆ Bomb   30pt</span>
         </div>
-        <button id="start-btn" onClick={newGame}
+        <button id="start-btn" data-testid="start-btn" onClick={newGame}
           style={{marginTop:8,padding:'13px 36px',background:'transparent',border:'2px solid #00ffff',
             color:'#00ffff',fontFamily:'Courier New',fontSize:16,fontWeight:'bold',cursor:'pointer',
             letterSpacing:3,boxShadow:'0 0 20px #00ffff55',borderRadius:3}}>
@@ -520,8 +531,7 @@ function App() {
           style={{display:'block',width:cw,height:ch,cursor:'crosshair',
             border:'1px solid #0a2244',borderRadius:3,
             boxShadow:'0 0 25px rgba(0,120,255,0.2)'}}
-          onClick={handleClick}
-          onTouchStart={handleTouch}
+          onPointerDown={handlePress}
         />
 
         {/* Game Over overlay */}
@@ -535,7 +545,7 @@ function App() {
             {uiScore >= uiHi && uiScore > 0 &&
               <div style={{color:'#ffaa00',fontSize:14}}>✦ NEW HIGH SCORE ✦</div>}
             <div style={{color:'#556677',fontSize:13}}>Best: {uiHi.toLocaleString()}</div>
-            <button id="start-btn" onClick={newGame}
+            <button id="start-btn" data-testid="start-btn" onClick={newGame}
               style={{marginTop:6,padding:'11px 30px',background:'transparent',
                 border:'2px solid #00ffff',color:'#00ffff',fontFamily:'Courier New',
                 fontSize:15,fontWeight:'bold',cursor:'pointer',letterSpacing:2,
