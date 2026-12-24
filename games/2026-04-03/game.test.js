@@ -12,7 +12,10 @@ const drop = async (page, mobile) => {
 
 defineGameSuite({
   id: '2026-04-03',
-  play: async (page, { mobile }) => { for (let ball = 0; ball < 3; ball++) await drop(page, mobile); },
+  play: async (page, { mobile }) => {
+    for (let ball = 0; ball < 3; ball++) await drop(page, mobile);
+    await page.waitForFunction(() => window.__game.score > 0, null, { timeout: 12000 }); // the balls take a while to land
+  },
   // The game ends when the balls are used up.
   lose: async page => { for (let ball = 0; ball < 7; ball++) await drop(page, false); },
 });
