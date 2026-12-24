@@ -109,7 +109,10 @@ async function expectTouchStarts(browser, game) {
     // Games that start by tapping the canvas have no button to check.
     if (!await button.waitFor({ timeout: 5000 }).then(() => true, () => false)) return;
     const handle = await button.elementHandle();
-    await button.tap();
+    // Tap the spot, not the element: in some games the panel behind the button takes the tap.
+    await button.scrollIntoViewIfNeeded();
+    const box = await button.boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await expect.poll(async () => !(await handle.isVisible().catch(() => false))
       || await page.evaluate(() => window.__game?.phase === 'playing'),
     { message: 'tapping the start button on a phone does not start the game', timeout: 5000 }).toBe(true);
