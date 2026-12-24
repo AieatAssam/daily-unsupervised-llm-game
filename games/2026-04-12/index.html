@@ -12,7 +12,8 @@
     body { background: #050010; overflow: hidden; font-family: 'Courier New', monospace; user-select: none; -webkit-user-select: none; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -168,7 +169,7 @@
         const g = G.current;
         const canvas = canvasRef.current;
         if (!canvas) { G.current.raf = requestAnimationFrame(loop); return; }
-        const dt = Math.min(ts - (g.lastTs||ts), 50);
+        const dt = Math.min(ts - (g.lastTs||ts), 100);
         g.lastTs = ts;
 
         const ctx = canvas.getContext('2d');
@@ -221,14 +222,14 @@
         if (g.state === 'running') {
           g.bgOffset += g.speed * dt * 0.06;
           g.dist     += g.speed * dt * 0.06;
-          g.score     = Math.floor(g.dist / 8);
+          g.score     = Math.max(0, Math.floor((g.dist - 150) / 8)) + g.bonus; // the first second is free
 
           // Speed decay when not stepping
           const now = performance.now();
           if (now - g.lastStepTime > 280) {
             g.targetSpeed = Math.max(1.5, g.targetSpeed - dt * 0.008);
           }
-          g.speed += (g.targetSpeed - g.speed) * 0.09;
+          g.speed += (g.targetSpeed - g.speed) * (1 - Math.pow(0.91, dt * 0.06));
 
           // Spawn hurdles
           if (g.dist > g.nextHurdleDist) {
@@ -260,6 +261,7 @@
               h.done = true;
               g.combo++;
               const bonus = 50 * g.combo;
+              g.bonus += bonus;
               g.score += bonus;
               sndCombo(g.combo);
               spawnParticles(g.particles, h.x + HW, trackY - HURDLEH*0.5, '#00ff88', 14);
@@ -284,6 +286,7 @@
                     g.highScore = g.score;
                     localStorage.setItem('sprintSurge_highScore', String(g.score));
                   }
+                  localStorage.setItem('arcade.2026-04-12.best', String(g.highScore));
                   setUi(u => ({ ...u, state:'gameover', score: g.score, highScore: g.highScore }));
                 }, 1200);
               }
@@ -371,7 +374,7 @@
           jumping:false, jumpStart:0, jumpY:0,
           hurdles:[], nextHurdleDist:380,
           combo:0, particles:[], lives:3,
-          flashColor:null, flashAt:0, bgOffset:0,
+          flashColor:null, flashAt:0, bgOffset:0, bonus:0,
         });
         sndStart();
         setUi(u => ({ ...u, state:'running', score:0, combo:0, speed:25, lives:3, nextFoot:'L' }));
@@ -410,7 +413,9 @@
         const kd = (e) => {
           const g = G.current;
           if (g.state === 'idle' || g.state === 'gameover') {
-            startGame(); return;
+            // Running keys still going must not skip the result.
+            if (!e.repeat && [' ', 'Enter'].includes(e.key)) { e.preventDefault(); startGame(); }
+            return;
           }
           if (e.key==='ArrowLeft'  || e.key==='a' || e.key==='A') doStep('L');
           if (e.key==='ArrowRight' || e.key==='d' || e.key==='D') doStep('R');
@@ -423,33 +428,29 @@
       }, [doStep, startGame]);
 
       // ── Touch ─────────────────────────────────────────────────────────────────
-      const onTouch = useCallback((e) => {
-        e.preventDefault();
-        const g = G.current;
-        if (g.state === 'idle' || g.state === 'gameover') { startGame(); return; }
-        const c = canvasRef.current;
-        const W = c ? c.width : window.innerWidth;
-        Array.from(e.changedTouches).forEach(t => {
-          const x = t.clientX;
-          if (x < W * 0.33)      doStep('L');
-          else if (x > W * 0.67) doStep('R');
-          else                    doStep('jump');
-        });
-      }, [doStep, startGame]);
-
-      const onClick = useCallback(() => {
-        const g = G.current;
-        if (g.state === 'idle' || g.state === 'gameover') startGame();
-      }, [startGame]);
+      const onPress = useCallback((e) => {
+        const at = e.clientX / window.innerWidth;
+        doStep(at < 0.33 ? 'L' : at > 0.67 ? 'R' : 'jump');
+      }, [doStep]);
 
       const { state, score, combo, speed, lives, highScore, nextFoot } = ui;
+
+      window.__game = {
+        get phase() { return { idle: 'menu', gameover: 'over' }[G.current.state] || 'playing'; },
+        get score() { return G.current.score; },
+        // Milliseconds until the runner is over the middle of the next hurdle.
+        get hurdle() {
+          const g = G.current, at = canvasRef.current.width * 0.15;
+          const next = g.hurdles.find(h => !h.done && h.x > at);
+          return next && !g.jumping ? (next.x - at) / (g.speed * 0.06) : null;
+        },
+      };
 
       return (
         <div ref={wrapRef} style={{ width:'100vw', height:'100vh', position:'relative', overflow:'hidden' }}>
           <canvas ref={canvasRef}
-            style={{ width:'100%', height:'100%' }}
-            onTouchStart={onTouch}
-            onClick={onClick}
+            style={{ width:'100%', height:'100%', touchAction:'none' }}
+            onPointerDown={onPress}
           />
 
           {/* HUD */}
@@ -560,7 +561,8 @@
                 <span style={{color:'#ffaa00'}}>Space / ↑ / W</span> to jump over hurdles<br/>
                 <span style={{color:'#ff6688'}}>Mobile:</span> Tap ◄ · Center · ► to run &amp; jump
               </div>
-              <div style={{
+              <button data-testid="start-btn" style={{
+                border:'none', fontFamily:'inherit',
                 background:'linear-gradient(135deg,#00ffc8,#00aaff)',
                 color:'#000', fontWeight:'bold', fontSize:'clamp(14px,3vw,20px)',
                 padding:'13px 44px', borderRadius:32, cursor:'pointer',
@@ -568,7 +570,7 @@
                 letterSpacing:2,
               }} onClick={startGame}>
                 SPRINT!
-              </div>
+              </button>
               {highScore > 0 && (
                 <div style={{ color:'#ffaa00', marginTop:16, fontSize:'13px', textShadow:'0 0 8px #ffaa00' }}>
                   Best: {highScore.toLocaleString()}
@@ -599,7 +601,8 @@
               <div style={{ color:'#555', fontSize:'13px', marginTop:6, marginBottom:26 }}>
                 Best: {highScore.toLocaleString()}
               </div>
-              <div style={{
+              <button data-testid="start-btn" style={{
+                border:'none', fontFamily:'inherit',
                 background:'linear-gradient(135deg,#00ffc8,#00aaff)',
                 color:'#000', fontWeight:'bold', fontSize:'clamp(14px,3vw,20px)',
                 padding:'13px 44px', borderRadius:32, cursor:'pointer',
@@ -607,7 +610,7 @@
                 letterSpacing:2,
               }} onClick={startGame}>
                 RUN AGAIN
-              </div>
+              </button>
             </div>
           )}
         </div>

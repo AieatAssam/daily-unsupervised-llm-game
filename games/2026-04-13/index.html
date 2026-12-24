@@ -12,7 +12,8 @@
     body { background: #05000d; overflow: hidden; font-family: 'Arial', sans-serif; user-select: none; -webkit-user-select: none; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; touch-action: none; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -20,7 +21,7 @@
     const { useState, useEffect, useRef } = React;
 
     /* ── constants ── */
-    const GAME_DURATION = 90;
+    const GAME_DURATION = 60;
     const ENEMY_COLORS = ['#ff006e','#00f5ff','#39ff14','#ff9500','#bf00ff','#ffff00','#ff4d4d','#00ffaa'];
     const LS_KEY = 'lassoRushHighScore';
 
@@ -311,7 +312,7 @@
 
         let lastTime = performance.now();
         const loop = (now) => {
-          const dt = Math.min((now - lastTime) / 1000, 0.05);
+          const dt = Math.min((now - lastTime) / 1000, 0.1);
           lastTime = now;
           const state = gameRef.current;
           const ctx   = canvas.getContext('2d');
@@ -325,6 +326,7 @@
             drawHUD(ctx, state, W);
             const saved = parseInt(localStorage.getItem(LS_KEY) || '0');
             if (state.score > saved) localStorage.setItem(LS_KEY, String(state.score));
+            localStorage.setItem('arcade.2026-04-13.best', String(Math.max(saved, state.score)));
             audioRef.current.gameover();
             setPhase('gameover');
             return;
@@ -342,10 +344,11 @@
           while (state.enemies.length < target) state.enemies.push(spawnEnemy(W, H));
 
           // Update enemies
+          const step = dt * 60; // one speed on every screen
           for (const e of state.enemies) {
-            e.wobble += e.wobbleSpeed;
-            e.x += e.vx + Math.cos(e.wobble) * 0.4;
-            e.y += e.vy + Math.sin(e.wobble) * 0.4;
+            e.wobble += e.wobbleSpeed * step;
+            e.x += (e.vx + Math.cos(e.wobble) * 0.4) * step;
+            e.y += (e.vy + Math.sin(e.wobble) * 0.4) * step;
             if (e.x - e.radius < 0   || e.x + e.radius > W) { e.vx *= -1; e.x = Math.max(e.radius, Math.min(W-e.radius, e.x)); }
             if (e.y - e.radius < 65  || e.y + e.radius > H) { e.vy *= -1; e.y = Math.max(65+e.radius, Math.min(H-e.radius, e.y)); }
             e.tail.push({x: e.x, y: e.y});
@@ -458,7 +461,6 @@
 
       const menuOverlay = (
         <div
-          onClick={startGame}
           style={{
             position:'absolute', inset:0, zIndex:10,
             display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center',
@@ -495,13 +497,14 @@
           )}
 
           <button
+            data-testid="start-btn"
+            onClick={startGame}
             style={{
               background:'linear-gradient(135deg,#bf00ff,#00f5ff)',
               border:'none', borderRadius:'50px',
               padding:'18px 60px', fontSize:'22px', fontWeight:900,
               color:'#fff', cursor:'pointer', letterSpacing:'3px',
               boxShadow:'0 0 30px #bf00ff,0 0 60px #00f5ff44',
-              pointerEvents:'none',
             }}
           >PLAY</button>
         </div>
@@ -512,7 +515,6 @@
 
       const gameOverOverlay = (
         <div
-          onClick={startGame}
           style={{
             position:'absolute', inset:0, zIndex:10,
             display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center',
@@ -534,16 +536,27 @@
             </div>
           )}
           <button
+            data-testid="start-btn"
+            onClick={startGame}
             style={{
               background:'linear-gradient(135deg,#bf00ff,#00f5ff)',
               border:'none', borderRadius:'50px',
               padding:'16px 52px', fontSize:'20px', fontWeight:900,
               color:'#fff', cursor:'pointer', letterSpacing:'2px',
-              boxShadow:'0 0 28px #bf00ff', pointerEvents:'none',
+              boxShadow:'0 0 28px #bf00ff',
             }}
           >PLAY AGAIN</button>
         </div>
       );
+
+      window.__game = {
+        get phase() { return phase === 'gameover' ? 'over' : phase; },
+        get score() { return phase === 'menu' ? 0 : gameRef.current?.score || 0; },
+        get herd() {
+          const c = canvasRef.current;
+          return (gameRef.current?.enemies || []).map(e => ({ x: e.x / c.width, y: e.y / c.height, vx: e.vx / c.width, vy: e.vy / c.height })).filter(e => e.y * c.height > 90);
+        },
+      };
 
       return (
         <div style={{position:'relative', width:'100vw', height:'100vh', background:'#05000d'}}>
@@ -552,13 +565,10 @@
           <canvas
             ref={canvasRef}
             style={{width:'100%', height:'100%', display:'block'}}
-            onMouseDown={onDown}
-            onMouseMove={onMove}
-            onMouseUp={onUp}
-            onMouseLeave={onUp}
-            onTouchStart={onDown}
-            onTouchMove={onMove}
-            onTouchEnd={onUp}
+            onPointerDown={onDown}
+            onPointerMove={onMove}
+            onPointerUp={onUp}
+            onPointerLeave={onUp}
           />
         </div>
       );

@@ -1,79 +1,23 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-04-11 Voltage Jump', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-04-11/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Canvas should be present
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click to start the game
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Rapid clicks — first starts game, rest attempt jumps
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+// Keep jumping to the platform that `pick` prefers.
+const hop = async (page, mobile, ms, pick) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const { phase, jumping, platforms } = await page.evaluate(() => window.__game);
+    if (phase !== 'playing') break;
+    if (!jumping) {
+      const to = platforms.sort(pick)[0];
+      await (mobile ? page.touchscreen.tap(to.x, to.y) : page.mouse.click(to.x, to.y));
     }
+    await page.waitForTimeout(80);
+  }
+};
 
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Click to start game
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    // voltageJumpHighScore contains 'highScore'
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-04-11',
+  // Skilled play: jump to the platform that will be charged on landing.
+  play: (page, { mobile }) => hop(page, mobile, 8000, (a, b) => b.landing - a.landing),
+  // Losing: jump to the emptiest one.
+  lose: page => hop(page, false, 40000, (a, b) => a.landing - b.landing),
 });

@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #000; overflow: hidden; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -189,8 +195,25 @@
         };
 
         // ── Main loop ───────────────────────────────────────────────────────────
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[s.phase] || 'playing'; },
+          get score() { return s.score; },
+          get jumping() { return s.jumping; },
+          // The other platforms, and their charge by the time a jump would land.
+          get platforms() {
+            return s.plats.filter((p, i) => i !== s.curPlat)
+              .map(p => ({ x: p.x, y: p.y, landing: (Math.sin(p.phase + p.speed * s.diff * Math.PI * 2 * 0.54) + 1) / 2 }));
+          },
+        };
         const loop = (ts) => {
+          const step = Math.min(6, (ts - (s.t || ts)) * 0.06); // in 60ths of a second, whatever the screen's refresh rate
           s.t = ts;
+          startBtn.hidden = s.phase === 'playing';
+          startBtn.textContent = s.phase === 'gameover' ? 'RETRY' : 'START';
           const ctx = canvas.getContext('2d');
           const W = canvas.width, H = canvas.height;
 
@@ -210,7 +233,7 @@
           const diff = s.phase === 'playing' ? Math.min(1 + s.score / 2800, 2.5) : 1;
           s.diff = diff;
           s.plats.forEach(p => {
-            p.phase += p.speed * diff * (Math.PI * 2 / 60);
+            p.phase += p.speed * diff * (Math.PI * 2 / 60) * step;
           });
 
           // ── Draw electric connections between nearby platforms ───────────────
@@ -399,6 +422,7 @@
                 }
                 if (s.lives <= 0) {
                   s.phase = 'gameover';
+                  localStorage.setItem('arcade.2026-04-11.best', String(s.highScore));
                   localStorage.setItem('voltageJump_highScore', s.highScore);
                 }
               }
@@ -526,7 +550,6 @@
             ctx.fillStyle = `rgba(255,255,100,${0.7 + pp * 0.3})`;
             ctx.shadowColor = '#ffff00';
             ctx.shadowBlur = 16;
-            ctx.fillText('► TAP ANY PLATFORM TO START', W/2, H/2 + 65);
             ctx.shadowBlur = 0;
 
             if (s.highScore > 0) {
@@ -575,7 +598,6 @@
             ctx.fillStyle = `rgba(100,220,255,${0.7 + rp*0.3})`;
             ctx.shadowColor = '#00ffff';
             ctx.shadowBlur = 16;
-            ctx.fillText('► TAP TO PLAY AGAIN', W/2, H/2 + 76);
             ctx.shadowBlur = 0;
             ctx.restore();
           }
@@ -591,21 +613,21 @@
       }, []);
 
       // ── Input handler ──────────────────────────────────────────────────────
+      const startGame = () => {
+        const s = g.current, canvas = canvasRef.current;
+        s.score = 0; s.combo = 0; s.lives = 3;
+        s.jumping = false; s.particles = []; s.floats = [];
+        s.curPlat = 0;
+        s.plats = makePlatforms(canvas.width, canvas.height);
+        s.phase = 'playing';
+      };
+
       const handleInput = useCallback((clientX, clientY) => {
         const s = g.current;
         const canvas = canvasRef.current;
         const rect = canvas.getBoundingClientRect();
         const mx = clientX - rect.left;
         const my = clientY - rect.top;
-
-        if (s.phase === 'start' || s.phase === 'gameover') {
-          s.score = 0; s.combo = 0; s.lives = 3;
-          s.jumping = false; s.particles = []; s.floats = [];
-          s.curPlat = 0;
-          s.plats = makePlatforms(canvas.width, canvas.height);
-          s.phase = 'playing';
-          return;
-        }
 
         if (s.phase !== 'playing' || s.jumping) return;
 
@@ -634,9 +656,8 @@
       return (
         <canvas
           ref={canvasRef}
-          style={{ display: 'block', cursor: 'crosshair' }}
-          onClick={e => handleInput(e.clientX, e.clientY)}
-          onTouchStart={e => { e.preventDefault(); handleInput(e.touches[0].clientX, e.touches[0].clientY); }}
+          style={{ display: 'block', cursor: 'crosshair', touchAction: 'none' }}
+          onPointerDown={e => handleInput(e.clientX, e.clientY)}
         />
       );
     };
