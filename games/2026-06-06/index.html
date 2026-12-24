@@ -21,7 +21,13 @@
       -webkit-user-select: none;
     }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -286,7 +292,9 @@
             if (!o.dangerTs) o.dangerTs = now;
             else if (now - o.dangerTs > 2000) {
               g.phase = 'over';
+              g.overAt = now;
               if (g.score > g.hi) { g.hi = g.score; localStorage.setItem('fusionDrop_highScore', g.hi); }
+              localStorage.setItem('arcade.2026-06-06.best', String(g.hi));
               playOver(audio.current);
               setUi({ phase: 'over', score: g.score, hi: g.hi });
               return;
@@ -525,8 +533,20 @@
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { ensureAudio(); startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { idle: 'menu', over: 'over' }[gs.current.phase] || 'playing'; },
+          get score() { return gs.current.score; },
+          get ready() { return gs.current.canDrop; },
+          get orb() { return gs.current.cur; },
+        };
         const tick = () => {
           const g = gs.current;
+          startBtn.hidden = g.phase === 'play';
+          startBtn.textContent = g.phase === 'over' ? 'RETRY' : 'START';
           if (g.phase === 'play') {
             physicsStep(g);
             checkMerges(g);
@@ -558,13 +578,13 @@
       const onClick = useCallback((e) => {
         ensureAudio();
         const g = gs.current;
+        if (g.phase === 'over' && performance.now() - g.overAt < 800) return; // a late drop must not skip the result
         if (g.phase === 'idle' || g.phase === 'over') { startGame(); return; }
         const canvas = canvasRef.current;
         if (canvas) drop(gs.current.curX);
       }, [ensureAudio, startGame, drop]);
 
       const onTouchMove = useCallback((e) => {
-        e.preventDefault();
         const canvas = canvasRef.current;
         if (canvas) gs.current.curX = getTouchX(e, canvas);
       }, []);
@@ -576,6 +596,7 @@
         const canvas = canvasRef.current;
         if (!canvas) return;
         const x = getTouchX(e, canvas);
+        if (g.phase === 'over' && performance.now() - g.overAt < 800) return; // a late drop must not skip the result
         if (g.phase === 'idle' || g.phase === 'over') { startGame(); return; }
         g.curX = x;
         drop(x);

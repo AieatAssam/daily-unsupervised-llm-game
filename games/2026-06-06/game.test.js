@@ -1,102 +1,35 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-06-06 Fusion Drop', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-06-06/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+const dropAt = async (page, mobile, x) => {
+  const box = await canvasBox(page);
+  const px = box.x + x * box.width, py = box.y + box.height / 2;
+  if (mobile) return page.touchscreen.tap(px, py);
+  await page.mouse.move(px, py);
+  await page.mouse.click(px, py);
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('canvas');
-    await page.waitForTimeout(800);
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-
-    // Click again to drop an orb (after game starts)
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Start the game
-    await page.click('canvas');
-    await page.waitForTimeout(300);
-
-    // Rapid clicks at various positions
-    for (let i = 0; i < 10; i++) {
-      await page.mouse.move(100 + i * 20, 300);
-      await page.click('canvas', { position: { x: 100 + i * 20, y: 300 } });
+defineGameSuite({
+  id: '2026-06-06',
+  // Skilled play: give each size of orb a column of its own.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const { phase, ready, orb } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      if (ready) await dropAt(page, mobile, [0.08, 0.27, 0.52, 0.85][orb - 1]);
       await page.waitForTimeout(60);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Touch/click to start
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    // Touch/click to drop
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    // Play briefly
-    await page.click('canvas');
-    await page.waitForTimeout(1000);
-
-    // Check localStorage for score key
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing: drop everything, anywhere, until the jar overflows.
+  lose: async page => {
+    const end = Date.now() + 100000;
+    for (let i = 0; Date.now() < end; i++) {
+      const { phase, ready } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      if (ready) await dropAt(page, false, [0.1, 0.5, 0.9, 0.3, 0.7][i % 5]);
+      await page.waitForTimeout(60);
+    }
+  },
 });
