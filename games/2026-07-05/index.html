@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #020208; overflow: hidden; user-select: none; -webkit-user-select: none; touch-action: none; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -170,7 +171,7 @@ const App = () => {
     const earlyBonus = Math.round((1 - c.progress) * 150);
     const pts = (100 + earlyBonus) * mult;
     g.score += pts;
-    if (g.score > g.highScore) { g.highScore = g.score; localStorage.setItem(HS_KEY, g.score.toString()); }
+    if (g.score > g.highScore) { g.highScore = g.score; localStorage.setItem(HS_KEY, g.score.toString()); localStorage.setItem('arcade.2026-07-05.best', String(g.score)); }
     g.level = Math.min(Math.floor(g.score/1500)+1, 10);
     g.flashCyan = 0.18;
 
@@ -197,18 +198,14 @@ const App = () => {
   }, [spawnParticles]);
 
   // ── Pointer handler (click / touch) ──────────────────────────────────
+  const startGame = () => {
+    gameRef.current = mkGame();
+    sndStart();
+    setUi({ phase:'playing', score:0, highScore:parseInt(localStorage.getItem(HS_KEY)||'0'), lives:5, level:1, combo:0 });
+  };
   const handlePointer = useCallback((e) => {
-    e.preventDefault();
-    const g = gameRef.current;
-    if (!g || g.phase==='start' || g.phase==='gameover') {
-      gameRef.current = mkGame();
-      sndStart();
-      setUi({ phase:'playing', score:0, highScore:parseInt(localStorage.getItem(HS_KEY)||'0'), lives:5, level:1, combo:0 });
-      return;
-    }
     const rect = canvasRef.current.getBoundingClientRect();
-    const touches = e.changedTouches ? Array.from(e.changedTouches) : [e];
-    touches.forEach(pt => healAt(pt.clientX - rect.left, pt.clientY - rect.top));
+    healAt(e.clientX - rect.left, e.clientY - rect.top);
   }, [healAt]);
 
   // ── Draw shape ────────────────────────────────────────────────────────
@@ -438,12 +435,15 @@ const App = () => {
   const { phase, score, highScore, lives, level, combo } = ui;
   const fs = n => Math.max(Math.round(Math.min(W,H)*n), 10);
 
+  window.__game = {
+    phase: phase === 'start' ? 'menu' : phase === 'gameover' ? 'over' : 'playing', score: score,
+    get cracks() { return (gameRef.current?.cracks || []).map(c => ({ x: c.path[0].x, y: c.path[0].y, progress: c.progress })); },
+  };
   return (
     <div style={{position:'relative',width:W,height:H,background:'#020208'}}>
       <canvas
         ref={canvasRef}
-        onClick={handlePointer}
-        onTouchStart={handlePointer}
+        onPointerDown={handlePointer}
         style={{display:'block',cursor:'crosshair',touchAction:'none'}}
       />
 
@@ -499,10 +499,8 @@ const App = () => {
           style={{
             position:'absolute',inset:0,display:'flex',flexDirection:'column',
             alignItems:'center',justifyContent:'center',
-            background:'rgba(2,2,8,0.83)',cursor:'pointer',
+            background:'rgba(2,2,8,0.83)',
           }}
-          onClick={handlePointer}
-          onTouchStart={handlePointer}
         >
           <div style={{
             color:'#00FFFF',fontSize:fs(.072),fontFamily:'Courier New',fontWeight:'bold',
@@ -531,14 +529,15 @@ const App = () => {
             </div>
           )}
 
-          <div style={{
-            color:'#FFFFFF',fontSize:fs(.016),fontFamily:'Courier New',letterSpacing:3,
+          <button data-testid="start-btn" onClick={startGame} style={{
+            background:'transparent',cursor:'pointer',
+            color:'#FFFFFF',fontSize:Math.max(fs(.016),13),fontFamily:'Courier New',letterSpacing:3,
             padding:`${fs(.014)}px ${fs(.034)}px`,
             border:'1px solid #00FFFF',
             boxShadow:'0 0 20px #00FFFF,inset 0 0 20px rgba(0,255,255,0.06)',
           }}>
             {phase==='start' ? '[ TAP TO START ]' : '[ TAP TO RETRY ]'}
-          </div>
+          </button>
         </div>
       )}
     </div>

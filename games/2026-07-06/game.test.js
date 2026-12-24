@@ -1,91 +1,42 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-06 Vial Rush', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-06/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Should show VIAL RUSH title on start screen
-    expect(gameContent).toContain('VIAL RUSH');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click PLAY button to start
-    await page.click('button');
-    await page.waitForTimeout(1000);
-
-    // Should now be in play screen — check for score/level elements
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-
-    // Body should contain TIME or SCORE text
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('SCORE');
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    // Start game
-    await page.click('button');
-    await page.waitForTimeout(500);
-
-    // Rapid clicks on game area
-    for (let i = 0; i < 10; i++) {
-      await page.click('body', { position: { x: 150 + i * 20, y: 350 } });
-      await page.waitForTimeout(50);
+// The shortest list of pours that leaves one colour in each vial.
+const solve = start => {
+  const key = vials => JSON.stringify([...vials.map(v => v.join())].sort());
+  const done = vials => vials.every(v => v.length === 0 || (v.length === 4 && v.every(c => c === v[0])));
+  const seen = new Set([key(start)]);
+  let round = [{ vials: start, pours: [] }];
+  while (round.length) {
+    const next = [];
+    for (const { vials, pours } of round) {
+      if (done(vials)) return pours;
+      for (let from = 0; from < vials.length; from++) for (let to = 0; to < vials.length; to++) {
+        const top = vials[from].at(-1);
+        if (from === to || !top || vials[to].length >= 4 || (vials[to].length && vials[to].at(-1) !== top)) continue;
+        const after = vials.map(v => [...v]);
+        while (after[from].at(-1) === top && after[to].length < 4) after[to].push(after[from].pop());
+        const k = key(after);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        next.push({ vials: after, pours: [...pours, [from, to]] });
+      }
     }
+    round = next;
+  }
+  return [];
+};
 
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Click play button (touch context not required for click)
-    await page.click('button');
-    await page.waitForTimeout(500);
-
-    // Click on a vial area
-    await page.click('body', { position: { x: 100, y: 350 } });
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('button');
-    await page.waitForTimeout(1000);
-
-    // Interact with game
-    await page.click('body', { position: { x: 150, y: 350 } });
-    await page.waitForTimeout(500);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('High') || k.includes('vial')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-07-06',
+  // Skilled play: work the first puzzle out, then pour.
+  play: async (page, { mobile }) => {
+    const { vials, level } = await page.evaluate(() => window.__game);
+    for (const i of solve(vials).flat()) {
+      const vial = page.getByTestId(`vial-${i}`);
+      await (mobile ? vial.tap({ force: true }) : vial.click({ force: true }));
+      await page.waitForTimeout(60);
+    }
+    await page.waitForFunction(l => window.__game.level > l, level, { timeout: 5000 });
+  },
+  // Losing needs no input: the clock runs out.
 });

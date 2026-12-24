@@ -1,85 +1,21 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-09 Chroma Bounce', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-09/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    expect(gameContent).toContain('CHROMA BOUNCE');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click start screen to begin game
-    await page.click('body');
-    await page.waitForTimeout(800);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(600);
-
-    // Rapid clicks on body area (avoids canvas/button interception issues)
-    for (let i = 0; i < 10; i++) {
-      await page.click('body', { position: { x: 200 + i * 20, y: 150 } });
-      await page.waitForTimeout(40);
+defineGameSuite({
+  id: '2026-07-09',
+  // Skilled play: take the zone's colour and knock the ball towards it.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 16000;
+    while (Date.now() < end) {
+      const { phase, colour, zones } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const zone = zones[0];
+      if (zone && zone.colour !== colour) {
+        if (mobile) await page.getByTestId(`color-${zone.colour}`).tap();
+        else await page.keyboard.press(String(zone.colour + 1));
+      }
+      if (zone) await (mobile ? page.touchscreen.tap(zone.x, zone.y) : page.mouse.click(zone.x, zone.y));
+      await page.waitForTimeout(200);
     }
-
-    await page.waitForTimeout(400);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Click to start (no touch needed for this test)
-    await page.click('body');
-    await page.waitForTimeout(800);
-
-    // Additional clicks to nudge ball
-    await page.click('body', { position: { x: 180, y: 300 } });
-    await page.waitForTimeout(400);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    expect(errors).toHaveLength(0);
-
-    const canvas = page.locator('canvas');
-    await expect(canvas).toBeVisible();
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Play briefly
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: three zones run out.
 });

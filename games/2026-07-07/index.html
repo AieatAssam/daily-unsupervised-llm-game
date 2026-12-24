@@ -52,7 +52,8 @@
     .instructions { margin-bottom: 22px; }
     .instructions li { list-style: none; color: #9af; font-size: 12px; margin: 3px 0; }
     .instructions .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
 <div id="root"></div>
@@ -284,6 +285,7 @@ function App() {
           if (gs.lives <= 0) {
             const hs = Math.max(gs.score, +localStorage.getItem('relayRushHigh')||0);
             localStorage.setItem('relayRushHigh', hs);
+            localStorage.setItem('arcade.2026-07-07.best', String(hs));
             gs.phase = 'gameover';
             phaseRef.current = 'gameover';
             setUi(u => ({ ...u, phase: 'gameover', score: gs.score, lives: 0, combo: 0, hs }));
@@ -493,7 +495,7 @@ function App() {
         const [a, b] = SW_PAIRS[col][pi];
         const ny = (LANE_Y[a] + LANE_Y[b]) / 2;
         const dx = mx-sx, dy = my-ny;
-        if (dx*dx + dy*dy < SWR*SWR*2.5) {
+        if (Math.hypot(dx, dy) < 46) { // wide enough for a thumb on a small screen
           const key = `${col}-${pi}`;
           gs.sw[key] = !gs.sw[key];
           sfxSwitch(audioRef.current);
@@ -502,12 +504,6 @@ function App() {
       }
     }
   }, []);
-
-  const onCanvasTouch = useCallback((e) => {
-    e.preventDefault();
-    const touch = e.changedTouches[0];
-    onCanvasClick({ clientX: touch.clientX, clientY: touch.clientY });
-  }, [onCanvasClick]);
 
   // Game loop
   useEffect(() => {
@@ -535,14 +531,23 @@ function App() {
     return () => window.removeEventListener('resize', resize);
   }, []);
 
+  window.__game = {
+    phase: ui.phase === 'start' ? 'menu' : ui.phase === 'gameover' ? 'over' : 'playing', score: ui.score,
+    get signals() { return (gsRef.current?.signals || []).map(s => ({ x: s.x, lane: s.lane, color: s.color })); },
+    get exits() { return gsRef.current?.exitColors || []; },
+    get switches() {
+      return SW_COLS.flatMap((x, col) => SW_PAIRS[col].map(([a, b], pi) => ({
+        col, a, b, x, y: (LANE_Y[a] + LANE_Y[b]) / 2, on: !!gsRef.current?.sw[`${col}-${pi}`],
+      })));
+    },
+  };
   return (
     <div className="game-wrap" style={{ width: canvasStyle.width, height: canvasStyle.height }}>
       <canvas
         ref={cvRef}
         width={CW} height={CH}
         style={{ ...canvasStyle, cursor: 'pointer' }}
-        onClick={onCanvasClick}
-        onTouchStart={onCanvasTouch}
+        onPointerDown={onCanvasClick}
       />
 
       {/* HUD */}
@@ -591,7 +596,7 @@ function App() {
             </li>
           </ul>
           {ui.hs > 0 && <p style={{color:'#0f8',marginBottom:8}}>Best: {ui.hs.toLocaleString()}</p>}
-          <button className="btn" onClick={startGame}>START GAME</button>
+          <button className="btn" data-testid="start-btn" onClick={startGame}>START GAME</button>
         </div>
       )}
 
@@ -603,7 +608,7 @@ function App() {
           <div className="hs">
             {ui.score >= ui.hs && ui.score > 0 ? '🏆 NEW HIGH SCORE!' : `Best: ${ui.hs.toLocaleString()}`}
           </div>
-          <button className="btn" onClick={startGame}>TRY AGAIN</button>
+          <button className="btn" data-testid="start-btn" onClick={startGame}>TRY AGAIN</button>
         </div>
       )}
     </div>

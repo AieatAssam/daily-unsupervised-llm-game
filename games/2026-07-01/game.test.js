@@ -1,62 +1,33 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-01 Neon Herd', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-01/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Steer with the mouse, or with a finger that stays on the screen.
+const pointer = async (page, mobile) => {
+  if (!mobile) return (x, y) => page.mouse.move(x, y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async (x, y) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+    down = true;
+  };
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id*="game"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-07-01',
+  // Skilled play: stay behind the leading sheep and push it towards the gate.
+  play: async (page, { mobile }) => {
+    const steer = await pointer(page, mobile);
+    const { width, height } = page.viewportSize();
+    const end = Date.now() + 17000;
+    while (Date.now() < end) {
+      const { phase, sheep, gate } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const lead = sheep.sort((a, b) => b.x - a.x)[0];
+      if (lead) {
+        const dx = gate.x - lead.x, dy = (gate.y - lead.y) * 2, d = Math.hypot(dx, dy) || 1;
+        await steer(Math.max(1, Math.min(width - 1, lead.x - dx / d * 40)), Math.max(1, Math.min(height - 1, lead.y - dy / d * 40)));
+      }
+      await page.waitForTimeout(40);
     }
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(1000);
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the sheep miss the gate, or the minute runs out.
 });
