@@ -1,86 +1,41 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-11 Neon Cleave', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-11/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click starts the game from title screen
-    await page.click('canvas');
-    await page.waitForTimeout(800);
-    // Perform a drag slice
-    await page.mouse.move(200, 300);
+// Drag through the points with the mouse, or with a real finger on a phone.
+const drag = async (page, mobile, points) => {
+  if (!mobile) {
+    await page.mouse.move(points[0].x, points[0].y);
     await page.mouse.down();
-    await page.mouse.move(400, 300);
+    for (const p of points.slice(1)) await page.mouse.move(p.x, p.y);
     await page.mouse.up();
-    await page.waitForTimeout(500);
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
+    return;
+  }
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, p) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] });
+  await touch('touchStart', points[0]);
+  for (const p of points.slice(1)) await touch('touchMove', p);
+  await touch('touchEnd');
+  await cdp.detach();
+};
 
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    // Start game
-    await page.click('canvas');
-    await page.waitForTimeout(600);
-    // Rapid drag slices in different directions
-    for (let i = 0; i < 10; i++) {
-      const y = 150 + i * 35;
-      await page.mouse.move(100, y);
-      await page.mouse.down();
-      await page.mouse.move(500, y);
-      await page.mouse.up();
-      await page.waitForTimeout(40);
+defineGameSuite({
+  id: '2026-07-11',
+  // Skilled play: cut each shape through its centre.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page);
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const s = g.shapes.find(s => s.x > 60 && s.y > 60 && s.x < box.width - 60 && s.y < box.height - 60);
+      if (s) {
+        // Cut along the shape's path, so that its movement does not spoil the aim.
+        const v = Math.hypot(s.vx, s.vy), dx = s.vx / v * 50, dy = s.vy / v * 50;
+        await drag(page, mobile, [-1, 0, 1].map(k => ({ x: box.x + s.x + k * dx, y: box.y + s.y + k * dy })));
+      }
+      await page.waitForTimeout(200);
     }
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.click('canvas');
-    await page.waitForTimeout(600);
-    // Drag slice on mobile viewport
-    await page.mouse.move(80, 300);
-    await page.mouse.down();
-    await page.mouse.move(300, 300);
-    await page.mouse.up();
-    await page.waitForTimeout(400);
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('canvas');
-    await page.waitForTimeout(1000);
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('neonCleave')
-      );
-    });
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the round ends when its 90 seconds are up.
 });

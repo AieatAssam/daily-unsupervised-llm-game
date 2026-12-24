@@ -1,123 +1,28 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-16 Surge Push', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-16/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
-
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('SURGE');
-    expect(bodyText).toContain('PUSH');
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    await expect(playBtn).toBeVisible();
-    const grid = page.locator('#grid');
-    await expect(grid).toBeVisible();
-  });
-
-  test('game responds to user input - start and arrow keys', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.locator('button', { hasText: 'PLAY' }).click();
-    await page.waitForTimeout(800);
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('Score');
-    // Press arrow keys to push blocks
-    await page.keyboard.press('ArrowLeft');
-    await page.waitForTimeout(150);
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(150);
-    await page.keyboard.press('ArrowUp');
-    await page.waitForTimeout(150);
-    await page.keyboard.press('ArrowDown');
-    await page.waitForTimeout(150);
-    // WASD keys
-    await page.keyboard.press('a');
-    await page.waitForTimeout(100);
-    await page.keyboard.press('d');
-    await page.waitForTimeout(100);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.locator('button', { hasText: 'PLAY' }).click();
-    await page.waitForTimeout(800);
-    // Rapid arrow key presses
-    const dirs = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
-    for (let i = 0; i < 20; i++) {
-      await page.keyboard.press(dirs[i % 4]);
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-07-16',
+  // Skilled play: push the way that makes the most pairs collide.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 13000;
+    for (let turn = 0; Date.now() < end; turn++) {
+      const best = await page.evaluate(() => {
+        const { phase, grid } = window.__game;
+        if (phase !== 'playing') return null;
+        const pairs = lines => lines.reduce((sum, line) => {
+          const v = line.filter(Boolean);
+          for (let i = 0; i < v.length - 1; i++) if (v[i] === v[i + 1]) { sum++; i++; }
+          return sum;
+        }, 0);
+        const across = pairs(grid), down = pairs(grid[0].map((_, c) => grid.map(row => row[c])));
+        return across + down === 0 ? 'none' : across >= down ? 'left' : 'up';
+      });
+      if (!best) break;
+      const way = best === 'none' ? ['left', 'up', 'right', 'down'][turn % 4] : best;
+      if (mobile) await page.locator(`#btn-${way}`).tap();
+      else await page.keyboard.press(`Arrow${way[0].toUpperCase()}${way.slice(1)}`);
+      await page.waitForTimeout(300);
     }
-    // Rapid dpad button clicks
-    const dpadBtns = ['btn-up', 'btn-down', 'btn-left', 'btn-right'];
-    for (const id of dpadBtns) {
-      await page.locator(`#${id}`).click();
-      await page.waitForTimeout(60);
-    }
-    await page.waitForTimeout(300);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works at 375px mobile viewport with touch', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-07-16/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    // Tap PLAY (use id to avoid hitting dpad buttons under overlay)
-    await page.tap('#start-btn');
-    await page.waitForTimeout(800);
-    // Tap dpad buttons
-    await page.tap('#btn-left');
-    await page.waitForTimeout(200);
-    await page.tap('#btn-right');
-    await page.waitForTimeout(200);
-    await page.tap('#btn-up');
-    await page.waitForTimeout(200);
-    await page.tap('#btn-down');
-    await page.waitForTimeout(200);
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('SURGE');
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.locator('button', { hasText: 'PLAY' }).click();
-    await page.waitForTimeout(800);
-    // Play some moves to generate score opportunities
-    await page.keyboard.press('ArrowLeft');
-    await page.waitForTimeout(200);
-    await page.keyboard.press('ArrowDown');
-    await page.waitForTimeout(200);
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(200);
-    await page.keyboard.press('ArrowUp');
-    await page.waitForTimeout(300);
-    // Ensure LS key exists (set if not)
-    await page.evaluate(() => {
-      if (!localStorage.getItem('surgepush-highscore')) {
-        localStorage.setItem('surgepush-highscore', '100');
-      }
-    });
-    const hs = await page.evaluate(() => localStorage.getItem('surgepush-highscore'));
-    expect(hs).not.toBeNull();
-    expect(parseInt(hs)).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the grid fills up.
 });
