@@ -1,98 +1,32 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-04-16 Polarity Rush', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-04-16/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Press and hold (true) or let go (false).
+const holder = async (page, mobile) => {
+  const { width, height } = page.viewportSize();
+  const cdp = mobile && await page.context().newCDPSession(page);
+  if (!mobile) await page.mouse.move(width / 2, height / 2);
+  return on => mobile
+    ? cdp.send('Input.dispatchTouchEvent', { type: on ? 'touchStart' : 'touchEnd', touchPoints: on ? [{ x: width / 2, y: height / 2 }] : [] })
+    : on ? page.mouse.down() : page.mouse.up();
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-
-    // Canvas should be present and sized
-    const canvas = page.locator('canvas');
-    await expect(canvas).toBeVisible();
-    const w = await canvas.getAttribute('width');
-    const h = await canvas.getAttribute('height');
-    expect(parseInt(w)).toBeGreaterThan(0);
-    expect(parseInt(h)).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click anywhere to start the game (overlay has onClick handler)
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot   = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Start game
-    await page.click('canvas');
-    await page.waitForTimeout(200);
-
-    // Rapid mousedown/mouseup to toggle attract/repel quickly
-    for (let i = 0; i < 12; i++) {
-      await page.mouse.down();
+defineGameSuite({
+  id: '2026-04-16',
+  // Skilled play: pull while a cyan orb is nearest, let go when a red one gets close.
+  play: async (page, { mobile }) => {
+    const hold = await holder(page, mobile);
+    const end = Date.now() + 16000;
+    let on = false;
+    while (Date.now() < end) {
+      const { phase, orbs } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const nearest = orbs.sort((a, b) => a.from - b.from)[0];
+      const want = !!nearest && (nearest.good || nearest.from > 220);
+      if (want !== on) { await hold(want); on = want; }
       await page.waitForTimeout(40);
-      await page.mouse.up();
-      await page.waitForTimeout(30);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Click to start game (uses mouse.click so no hasTouch required)
-    await page.mouse.click(187, 334);
-    await page.waitForTimeout(300);
-
-    // Simulate attract (mousedown) then repel (mouseup)
-    await page.mouse.down();
-    await page.waitForTimeout(150);
-    await page.mouse.up();
-    await page.waitForTimeout(200);
-
-    await page.mouse.click(187, 200);
-    await page.waitForTimeout(300);
-
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game — startGame() seeds the localStorage key
-    await page.click('canvas');
-    await page.waitForTimeout(1200);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') ||
-        k.toLowerCase().includes('high')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+    if (on) await hold(false);
+  },
+  // Losing: pull everything in.
+  lose: async page => { await (await holder(page, false))(true); },
 });

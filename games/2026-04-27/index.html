@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #06001a; overflow: hidden; }
     canvas { display: block; cursor: pointer; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -138,9 +144,7 @@
       const onInput = useCallback(() => {
         const g = gs.current;
         if (!g) return;
-        if (g.phase === 'idle') { g.phase = 'playing'; return; }
-        if (g.phase === 'over') { init(true); return; }
-        if (g.cooldown > 0) return;
+        if (g.phase !== 'playing' || g.cooldown > 0) return;
 
         g.signal   = g.signal === 'NS' ? 'EW' : 'NS';
         g.cooldown = 380;
@@ -158,7 +162,12 @@
         if (!localStorage.getItem(LS_KEY)) localStorage.setItem(LS_KEY, '0');
         init(false);
 
-        const onKey = (e) => { if (e.code === 'Space') { e.preventDefault(); onInput(); } };
+        const onKey = (e) => {
+          if (e.code !== 'Space') return;
+          e.preventDefault();
+          if (gs.current.phase === 'playing') onInput();
+          else if (!e.repeat) init(true);
+        };
         window.addEventListener('keydown', onKey);
 
         // ── Draw rounded rect util ──
@@ -192,8 +201,27 @@
         };
 
         // ── Main game loop ──────────────────────────────────────────────────────
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { init(true); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { idle: 'menu', over: 'over' }[gs.current.phase] || 'playing'; },
+          get score() { return gs.current.score; },
+          get green() { return gs.current.signal; },
+          // Each car's road, and how far it is from its stop line in road widths (below 0: past it).
+          get cars() {
+            const W = canvas.width, H = canvas.height, rW = Math.min(W, H) * 0.14;
+            return gs.current.cars.map(c => {
+              const gap = (isNS(c.dir) ? c.y : c.x) - stopVal(c, W / 2, H / 2, rW);
+              return { road: isNS(c.dir) ? 'NS' : 'EW', left: (c.dir === 'N' || c.dir === 'W' ? gap : -gap) / rW };
+            });
+          },
+        };
         const loop = (ts) => {
-          const dt = Math.min(ts - prevT.current, 50);
+          startBtn.hidden = gs.current.phase === 'playing';
+          startBtn.textContent = gs.current.phase === 'over' ? 'RETRY' : 'START';
+          const dt = Math.min(ts - prevT.current, 100);
           prevT.current = ts;
 
           const g  = gs.current;
@@ -221,8 +249,15 @@
 
               const green = isNS(car.dir) ? g.signal === 'NS' : g.signal === 'EW';
               const past  = isPast(car, cx, cy, rW);
-
-              if (green || past) {
+              // Drivers lose patience: after 9 seconds at a red light they go anyway.
+              if (!green && !past && Math.abs(stopVal(car, cx, cy, rW) - (isNS(car.dir) ? car.y : car.x)) < 24) {
+                car.wait = (car.wait || 0) + dt;
+                if (car.wait > 9000 && !car.run) {
+                  car.run = true;
+                  g.floats.push({ x: car.x, y: car.y - 24, txt: 'HONK!', color: '#ffaa00', life: 1 });
+                }
+              }
+              if (green || past || car.run) {
                 // Full speed
                 switch (car.dir) {
                   case 'N': car.y -= car.spd * dt; break;
@@ -273,6 +308,7 @@
                       g.high = g.score;
                       localStorage.setItem(LS_KEY, String(g.score));
                     }
+                    localStorage.setItem('arcade.2026-04-27.best', String(g.high));
                   }
                   // break both loops after mutation
                   i = live.length; break;
@@ -514,7 +550,7 @@
 
             ctx.font = 'bold 20px Courier New'; ctx.fillStyle = '#00ff88';
             ctx.shadowBlur = 12; ctx.shadowColor = '#00ff88';
-            ctx.fillText('CLICK / TAP / SPACE to start', W / 2, H / 2 + 60); ctx.shadowBlur = 0;
+            ctx.fillText('Press START or SPACE', W / 2, H / 2 + 60); ctx.shadowBlur = 0;
 
             ctx.font = '14px Courier New'; ctx.fillStyle = 'rgba(200,150,255,0.55)';
             ctx.fillText(`Best: ${g.high}`, W / 2, H / 2 + 94);
@@ -538,7 +574,7 @@
 
             ctx.font = '18px Courier New'; ctx.fillStyle = '#00ccff';
             ctx.shadowBlur = 8; ctx.shadowColor = '#00ccff';
-            ctx.fillText('Click / Tap to play again', W / 2, H / 2 + 78); ctx.shadowBlur = 0;
+            ctx.fillText('Press RETRY or SPACE', W / 2, H / 2 + 78); ctx.shadowBlur = 0;
           }
 
           rafRef.current = requestAnimationFrame(loop);
@@ -556,8 +592,8 @@
       return (
         <canvas
           ref={canvasRef}
-          onClick={onInput}
-          onTouchStart={(e) => { e.preventDefault(); onInput(); }}
+          onPointerDown={onInput}
+          style={{ touchAction: 'none' }}
         />
       );
     };

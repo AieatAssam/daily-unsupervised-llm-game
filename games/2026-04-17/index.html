@@ -11,7 +11,13 @@
     *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; background: #060012; overflow: hidden; }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -113,6 +119,10 @@
     };
 
     /* ── Game Component ──────────────────────────────────────────────────── */
+    const startBtn = document.createElement('button');
+    startBtn.dataset.testid = 'start-btn';
+    document.body.appendChild(startBtn);
+
     const Game = () => {
       const cvs  = useRef(null);
       const gs   = useRef(null);
@@ -149,7 +159,7 @@
 
       /* click / tap handler */
       const handleInput = useCallback((cx, cy) => {
-        if (screen !== 'playing') { startGame(); return; }
+        if (screen !== 'playing') return;
         const g = gs.current;
         if (!g) return;
         const canvas = cvs.current;
@@ -218,7 +228,7 @@
 
         const tick = (ts) => {
           const g = gs.current;
-          const dt = g && g.lastTs ? Math.min(ts - g.lastTs, 50) : 0;
+          const dt = g && g.lastTs ? Math.min(ts - g.lastTs, 100) : 0;
           if (g) { g.lastTs = ts; g.bgT += dt * 0.0008; }
 
           /* ── update ── */
@@ -230,6 +240,7 @@
               sndBreak();
               g.shake = 450;
               if (g.lives <= 0) {
+                localStorage.setItem('arcade.2026-04-17.best', localStorage.getItem(LS_KEY) || '0');
                 setScreen('dead');
               } else {
                 g.posts.forEach(p => { p.charged = false; });
@@ -307,7 +318,6 @@
             ctx.shadowBlur = 10;
             ctx.fillStyle = `rgba(80,255,120,${0.65+0.35*Math.sin(bgT*4.5)})`;
             ctx.font = `bold ${Math.min(22,W*0.048)}px 'Courier New'`;
-            ctx.fillText(screen==='start' ? 'TAP TO START' : 'TAP TO RETRY', W/2, H*0.76);
             if (screen==='start' && hiScore>0) {
               ctx.shadowBlur=0; ctx.fillStyle='rgba(255,200,0,0.75)';
               ctx.font=`${Math.min(14,W*0.031)}px 'Courier New'`;
@@ -469,6 +479,19 @@
           canvas.removeEventListener('touchend', onTouch);
         };
       }, [handleInput]);
+
+      startBtn.hidden = screen === 'playing';
+      startBtn.textContent = screen === 'dead' ? 'RETRY' : 'START';
+      startBtn.onclick = startGame;
+      window.__game = {
+        get phase() { return ({ start: 'menu', dead: 'over' }[screen] || 'playing'); },
+        get score() { return gs.current?.score || 0; },
+        // The posts that the arc can reach now.
+        get reach() {
+          const g = gs.current;
+          return g ? g.posts.filter((p, i) => i !== g.active && !p.cooldown && dist2(p, g.posts[g.active]) <= RANGE).map(p => ({ x: p.x / W, y: p.y / H })) : [];
+        },
+      };
 
       return (
         <canvas

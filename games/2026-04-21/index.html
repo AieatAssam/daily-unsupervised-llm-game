@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #04000e; overflow: hidden; font-family: 'Courier New', monospace; user-select: none; touch-action: none; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -176,6 +182,7 @@
                   sndOver();
                   const prev = parseInt(localStorage.getItem(LS_KEY) || '0');
                   if (gs.score > prev) localStorage.setItem(LS_KEY, String(gs.score));
+                  localStorage.setItem('arcade.2026-04-21.best', String(Math.max(gs.score, prev)));
                 }
               }
             }
@@ -356,8 +363,6 @@
             ctx.fillStyle = '#00ffff'; ctx.font = `16px 'Courier New'`;
             ctx.fillText(`Best Combo: ×${gs.bestCombo}`, W/2, H*0.60);
           }
-          ctx.fillStyle = '#aaaaff'; ctx.font = `16px 'Courier New'`;
-          ctx.fillText('Tap to play again', W/2, H*0.72);
         }
       }
 
@@ -389,13 +394,12 @@
           ctx.fillText(`Best: ${best}`, W/2, H*0.66);
         }
         ctx.fillStyle = '#cc88ff'; ctx.font = `bold 18px 'Courier New'`;
-        ctx.fillText('▶  Tap to Begin', W/2, H*0.76);
       }
 
       // ── Game loop ──────────────────────────────────────────────────────────
       function loop(gs, last) {
         const now = performance.now();
-        const dt  = Math.min((now - last) / 1000, 0.05);
+        const dt  = Math.min((now - last) / 1000, 0.1);
         const canvas = canvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
@@ -421,9 +425,7 @@
       // ── Input ──────────────────────────────────────────────────────────────
       function handleInput(cx, cy) {
         const gs = gsRef.current;
-        if (!gs || gs.phase === 'start') { startGame(); return; }
-        if (gs.phase === 'over') { startGame(); return; }
-        if (gs.phase !== 'playing') return;
+        if (!gs || gs.phase !== 'playing') return;
 
         // Clamp to safe area
         const nx = Math.max(14, Math.min(W - 14, cx));
@@ -471,9 +473,17 @@
       const { phase, score, lives, combo } = ui;
       const showHud = phase === 'playing';
 
+      window.__game = {
+        get phase() { return gsRef.current?.phase || 'menu'; },
+        get score() { return gsRef.current?.score || 0; },
+        get gems() { return (gsRef.current?.gems || []).filter(g => !g.collected).map(g => ({ x: g.x / W, y: g.y / H })); },
+        get threats() { return (gsRef.current?.bolts || []).filter(b => !b.striking).map(b => b.x / W); }, // where lightning is about to strike
+      };
+
       return (
         <div style={{ position: 'relative', width: W, height: H, margin: '0 auto', overflow: 'hidden' }}>
           <canvas ref={canvasRef} width={W} height={H} style={{ display: 'block' }} />
+          {!showHud && <button data-testid="start-btn" onClick={startGame}>{phase === 'over' ? 'RETRY' : 'START'}</button>}
           {showHud && (
             <div style={{
               position: 'absolute', top: 0, left: 0, right: 0,

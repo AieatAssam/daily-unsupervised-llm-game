@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #040010; overflow: hidden; font-family: 'Courier New', monospace; user-select: none; touch-action: none; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -86,7 +92,7 @@
       // ── State factory ──────────────────────────────────────────────────────
       function initState(level = 1, score = 0, combo = 0, lives = 3) {
         const moves = 10 + level * 5;
-        const tl = Math.max(30, 90 - (level - 1) * 6);
+        const tl = Math.max(30, 50 - (level - 1) * 3);
         gs.current = {
           phase: 'playing',
           tiles: mkPuzzle(moves),
@@ -111,8 +117,7 @@
       // ── Input ──────────────────────────────────────────────────────────────
       function handleTap(cx, cy) {
         const g = gs.current;
-        if (!g || g.phase === 'start' || g.phase === 'over') { initState(); return; }
-        if (g.phase !== 'playing' || g.flash > 0.5 || g.advancing) return;
+        if (!g || g.phase !== 'playing' || g.flash > 0.5 || g.advancing) return;
 
         const col = Math.floor((cx - GX) / TS);
         const row = Math.floor((cy - GY) / TS);
@@ -145,7 +150,7 @@
           setTimeout(() => {
             if (!gs.current || gs.current.phase !== 'playing') return;
             const lv = g.level + 1;
-            const mv = 10 + lv * 5, tl = Math.max(30, 90 - (lv - 1) * 6);
+            const mv = 10 + lv * 5, tl = Math.max(30, 50 - (lv - 1) * 3);
             g.tiles = mkPuzzle(mv);
             g.level = lv; g.timeLeft = tl; g.timeMax = tl;
             g.moveCount = 0; g.flash = 0; g.advancing = false;
@@ -182,7 +187,6 @@
         ctx.font = `bold ${H * 0.04}px 'Courier New',monospace`;
         ctx.fillStyle = `rgba(0,255,200,${ba})`;
         ctx.shadowBlur = 15; ctx.shadowColor = '#00ffcc';
-        ctx.fillText('[ TAP TO START ]', W / 2, H * 0.745);
         ctx.shadowBlur = 0;
 
         const best = parseInt(localStorage.getItem(LS_KEY) || '0');
@@ -220,7 +224,6 @@
         const ba = 0.7 + Math.sin(performance.now() / 333) * 0.3;
         ctx.font = `bold ${H * 0.034}px 'Courier New',monospace`;
         ctx.fillStyle = `rgba(0,255,200,${ba})`; ctx.shadowBlur = 10; ctx.shadowColor = '#00ffcc';
-        ctx.fillText('[ TAP TO RESTART ]', W / 2, H * 0.67);
         ctx.shadowBlur = 0;
       }
 
@@ -373,13 +376,26 @@
         const ctx = canvas.getContext('2d');
         let t0 = null, raf = null;
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { initState(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return gs.current ? gs.current.phase : 'menu'; },
+          get score() { return gs.current ? gs.current.score : 0; },
+          get tiles() { return gs.current?.tiles; },
+          get busy() { return !gs.current || gs.current.advancing || gs.current.flash > 0.5; },
+          board: { x: GX, y: GY, tile: TS },
+        };
         function loop(ts) {
           const time = ts / 1000;
           if (!t0) t0 = ts;
-          const dt = Math.min((ts - t0) / 1000, 0.05);
+          const dt = Math.min((ts - t0) / 1000, 0.1);
           t0 = ts;
 
           const g = gs.current;
+          startBtn.hidden = g?.phase === 'playing';
+          startBtn.textContent = g?.phase === 'over' ? 'RETRY' : 'START';
           if (g && g.phase === 'playing') {
             if (!g.advancing) g.timeLeft -= dt;
 
@@ -403,11 +419,11 @@
                 g.phase = 'over';
                 const best = parseInt(localStorage.getItem(LS_KEY) || '0');
                 if (g.score > best) localStorage.setItem(LS_KEY, String(g.score));
+                localStorage.setItem('arcade.2026-04-22.best', String(Math.max(g.score, best)));
                 sndOver();
               } else {
-                const mv = 10 + g.level * 5, tl = Math.max(30, 90 - (g.level - 1) * 6);
-                g.tiles = mkPuzzle(mv);
-                g.timeLeft = tl; g.timeMax = tl; g.moveCount = 0; g.combo = 0;
+                // A life buys 15 more seconds on the same puzzle.
+                g.timeLeft = 15; g.timeMax = 15; g.combo = 0;
               }
             }
           }
@@ -424,21 +440,14 @@
         const r = cvs.current.getBoundingClientRect();
         handleTap(e.clientX - r.left, e.clientY - r.top);
       }
-      function onTouch(e) {
-        e.preventDefault();
-        const r = cvs.current.getBoundingClientRect();
-        const t = e.touches[0];
-        handleTap(t.clientX - r.left, t.clientY - r.top);
-      }
 
       return (
         <canvas
           ref={cvs}
           width={W}
           height={H}
-          onMouseDown={onDown}
-          onTouchStart={onTouch}
-          style={{ cursor: 'pointer', display: 'block', margin: '0 auto' }}
+          onPointerDown={onDown}
+          style={{ cursor: 'pointer', touchAction: 'none', display: 'block', margin: '0 auto' }}
         />
       );
     }

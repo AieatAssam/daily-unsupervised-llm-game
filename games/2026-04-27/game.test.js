@@ -1,72 +1,27 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-04-27 Junction Rush', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-04-27/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toBeTruthy();
-    expect(bodyText.length).toBeGreaterThan(0);
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('canvas');
-    await page.waitForTimeout(600);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id*="game"], #root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    for (let i = 0; i < 10; i++) {
-      await page.click('canvas');
-      await page.waitForTimeout(50);
+// Watch the junction, and switch the lights whenever `wants` says so.
+const direct = async (page, mobile, ms, wants) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const { phase, green, cars } = await page.evaluate(() => window.__game);
+    if (phase !== 'playing') break;
+    if (wants(cars.filter(c => c.road === green), cars.filter(c => c.road !== green))) {
+      const { width, height } = page.viewportSize();
+      await (mobile ? page.touchscreen.tap(width / 4, height / 4) : page.mouse.click(width / 4, height / 4));
+      await page.waitForTimeout(400);
     }
+    await page.waitForTimeout(60);
+  }
+};
+const waiting = c => c.left >= 0 && c.left < 0.4;
 
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.click('body');
-    await page.waitForTimeout(600);
-
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('canvas');
-    await page.waitForTimeout(1000);
-
-    const keys = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      )
-    );
-
-    expect(keys.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-04-27',
+  // Skilled play: let the others go once the junction is clear.
+  play: (page, { mobile }) => direct(page, mobile, 17000,
+    (going, held) => held.some(waiting) && !going.some(c => c.left < 0 && c.left > -1.7)),
+  // Losing: switch just as a car enters the junction.
+  lose: page => direct(page, false, 85000,
+    (going, held) => held.some(waiting) && going.some(c => c.left < 0 && c.left > -0.5)),
 });

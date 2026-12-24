@@ -12,7 +12,13 @@
     body { background: #000; overflow: hidden; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
   <script>
     // Initialize localStorage key immediately so tests can detect it
     try {
@@ -47,7 +53,7 @@
     };
 
     /* ── Constants ──────────────────────────────────────────────── */
-    const DURATION   = 90;   // seconds
+    const DURATION   = 60;   // seconds
     const RIP_SPEED  = 220;  // px/s
     const RIP_MAX    = 420;  // px
     const RIP_W      = 9;
@@ -193,7 +199,6 @@
             cx = (e.clientX - rect.left) * sx;
             cy = (e.clientY - rect.top)  * sy;
           }
-          if (g.phase === 'start' || g.phase === 'over') { startGame(); return; }
           if (g.phase !== 'play') return;
           addRipple(cx, cy);
           beep(g.audio, 280 + Math.random() * 180, 'sine', 0.35, 0.18);
@@ -218,11 +223,22 @@
         };
 
         /* Main loop */
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', over: 'over' }[G.current.phase] || 'playing'; },
+          get score() { return G.current.score; },
+          get enemies() { return G.current.enemies.map(e => ({ x: e.x / canvas.width, y: e.y / canvas.height })); },
+        };
         const tick = (ts) => {
           const g = G.current;
           if (!g) { raf = requestAnimationFrame(tick); return; }
-          const dt  = g.lastTs ? Math.min((ts - g.lastTs) / 1000, 0.05) : 0;
+          const dt  = g.lastTs ? Math.min((ts - g.lastTs) / 1000, 0.1) : 0;
           g.lastTs  = ts;
+          startBtn.hidden = g.phase === 'play';
+          startBtn.textContent = g.phase === 'over' ? 'RETRY' : 'START';
           const W   = canvas.width;
           const H   = canvas.height;
 
@@ -297,7 +313,6 @@
             ctx.globalAlpha = pulse;
             ctx.shadowColor = '#00ffff'; ctx.fillStyle = '#00ffff';
             ctx.font = `bold ${fsize(0.045)}px 'Courier New', monospace`;
-            ctx.fillText('[ CLICK / TAP TO START ]', cx, cy + 130);
             ctx.globalAlpha = 1;
 
             if (g.highScore > 0) {
@@ -340,7 +355,6 @@
             ctx.globalAlpha = pulse;
             ctx.shadowColor = '#00ffff'; ctx.fillStyle = '#00ffff';
             ctx.font = `bold ${fsize(0.042)}px 'Courier New', monospace`;
-            ctx.fillText('[ CLICK / TAP TO PLAY AGAIN ]', cx, cy + 115);
             ctx.globalAlpha = 1;
             ctx.restore();
             raf = requestAnimationFrame(tick);
@@ -357,6 +371,7 @@
               g.highScore = g.score;
               localStorage.setItem('neonRipple_highScore', g.score.toString());
             }
+            localStorage.setItem('arcade.2026-04-15.best', g.highScore.toString());
           }
 
           /* Combo decay */

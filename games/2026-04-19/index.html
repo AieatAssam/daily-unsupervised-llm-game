@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { margin: 0; overflow: hidden; background: #050010; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -67,6 +73,10 @@
     const getRingR = z => Math.max(0, z.maxRadius * Math.sin(z.phase * Math.PI));
     const getAccuracy = z => Math.abs(getRingR(z) - z.targetRadius) / z.targetRadius;
 
+    const startBtn = document.createElement('button');
+    startBtn.dataset.testid = 'start-btn';
+    document.body.appendChild(startBtn);
+
     const SyncBurst = () => {
       const canvasRef = useRef(null);
       const gsRef = useRef({
@@ -113,10 +123,6 @@
         const mx = (e.clientX - rect.left) * scaleX;
         const my = (e.clientY - rect.top) * scaleY;
 
-        if (gs.phase === 'start' || gs.phase === 'gameover') {
-          initGame(canvas.width, canvas.height);
-          return;
-        }
         if (gs.phase !== 'playing') return;
 
         // Find closest zone
@@ -362,7 +368,6 @@
         const pulse = 0.65 + 0.35 * Math.sin(t * 3.2);
         ctx.fillStyle = `rgba(0,255,204,${pulse})`;
         ctx.font = `bold ${Math.min(24, cw * 0.048)}px 'Courier New', monospace`;
-        ctx.fillText('CLICK TO START', cw / 2, ch * 0.73);
 
         ctx.fillStyle = '#444';
         ctx.font = `${Math.min(14, cw * 0.028)}px 'Courier New', monospace`;
@@ -391,11 +396,10 @@
         const pulse = 0.6 + 0.4 * Math.sin(t * 3.5);
         ctx.fillStyle = `rgba(255,255,255,${pulse})`;
         ctx.font = `${Math.min(20, cw * 0.04)}px 'Courier New', monospace`;
-        ctx.fillText('CLICK TO PLAY AGAIN', cw / 2, ch * 0.77);
       };
 
       const animate = useCallback((ts) => {
-        const dt = Math.min((ts - (gs.lastTime || ts)) / 1000, 0.05);
+        const dt = Math.min((ts - (gs.lastTime || ts)) / 1000, 0.1);
         gs.lastTime = ts;
         gs.bgT += dt * 0.12;
 
@@ -420,6 +424,7 @@
                   gs.highScore = gs.score;
                   localStorage.setItem('syncBurstHigh', String(gs.highScore));
                 }
+                localStorage.setItem('arcade.2026-04-19.best', String(gs.highScore));
               }
             }
           });
@@ -462,6 +467,8 @@
         });
         gs.particles = gs.particles.filter(p => p.life > 0);
 
+        startBtn.hidden = gs.phase === 'playing';
+        startBtn.textContent = gs.phase === 'gameover' ? 'RETRY' : 'START';
         draw();
         rafRef.current = requestAnimationFrame(animate);
       }, [draw]);
@@ -472,12 +479,22 @@
         const resize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
         resize();
         window.addEventListener('resize', resize);
+        startBtn.onclick = () => {
+          initGame(canvas.width, canvas.height);
+          ZONE_NOTES.slice(0, 3).forEach((n, i) => setTimeout(() => playTone(n, 'sine', 0.2, 0.3), i * 90));
+        };
         rafRef.current = requestAnimationFrame(animate);
         return () => {
           window.removeEventListener('resize', resize);
           cancelAnimationFrame(rafRef.current);
         };
       }, [animate]);
+
+      window.__game = {
+        get phase() { return { start: 'menu', gameover: 'over' }[gs.phase] || 'playing'; },
+        get score() { return gs.score; },
+        get zones() { return gs.zones.map(z => ({ x: z.x, y: z.y, off: getAccuracy(z), patience: z.patience })); },
+      };
 
       return (
         <canvas

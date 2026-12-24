@@ -13,7 +13,8 @@
     #root { width: 100vw; height: 100vh; position: relative; }
     @keyframes pulseAnim { 0%,100%{opacity:1} 50%{opacity:0.5} }
     @keyframes comboAnim { 0%{transform:scale(0.8);opacity:0} 50%{transform:scale(1.15)} 100%{transform:scale(1);opacity:1} }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -145,7 +146,7 @@
     useEffect(() => {
       const loop = (ts) => {
         if (!lastTRef.current) lastTRef.current = ts;
-        const dt = Math.min((ts - lastTRef.current) / 1000, 0.05);
+        const dt = Math.min((ts - lastTRef.current) / 1000, 0.1);
         lastTRef.current = ts;
         const s = gs.current;
         s.bgTime += dt;
@@ -202,7 +203,7 @@
 
         // Wall movement and drawing
         if (s.wall && !s.flashType) {
-          s.wall.x -= s.wallSpeed * dt;
+          s.wall.x -= s.wallSpeed * Math.min(1, W / 800) * dt; // a narrow screen gets nearly as long to think
 
           // Impact when wall left edge reaches player left edge
           if (s.wall.x <= px) {
@@ -247,7 +248,10 @@
               s.flashType = 'fail'; s.flashTimer = 0.45;
               s.player = mkPlayer();
               s.pendingWall = 0.95;
-              if (s.lives <= 0) s.phase = 'gameover';
+              if (s.lives <= 0) {
+                s.phase = 'gameover';
+                localStorage.setItem('arcade.2026-04-28.best', String(s.highScore));
+              }
             }
 
             triggerUi(s, { shakeTimer: s.flashType === 'fail' ? Date.now() : 0 });
@@ -354,6 +358,16 @@
       zIndex: 20, fontFamily: "'Courier New', monospace",
     };
 
+    window.__game = {
+      get phase() { return { start: 'menu', gameover: 'over' }[gs.current.phase] || 'playing'; },
+      get score() { return gs.current.score; },
+      // The tiles that still differ from the wall, or null between walls.
+      get wrong() {
+        const { wall, player, flashType } = gs.current;
+        return wall && !flashType ? wall.cells.flat().map((hole, i) => hole !== player.flat()[i] ? i : -1).filter(i => i >= 0) : null;
+      },
+    };
+
     return (
       <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden',
         animation: isShaking ? 'none' : undefined,
@@ -395,7 +409,7 @@
               </div>
 
               <div>
-                <button onClick={startGame} style={{
+                <button data-testid="start-btn" onClick={startGame} style={{
                   background: 'transparent', border: '2px solid #00ffdd',
                   color: '#00ffdd', fontSize: 'clamp(1.1rem,3vw,1.5rem)',
                   padding: '13px 52px', cursor: 'pointer', borderRadius: 8,
@@ -433,7 +447,7 @@
               <div style={{ color: 'rgba(255,255,255,0.4)', marginBottom: 32, fontSize: '0.9rem' }}>
                 Best: {ui.hs.toLocaleString()} · Level {ui.level}
               </div>
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 background: 'transparent', border: '2px solid #ff2266',
                 color: '#ff2266', fontSize: 'clamp(1.1rem,3vw,1.5rem)',
                 padding: '13px 52px', cursor: 'pointer', borderRadius: 8,
@@ -493,7 +507,7 @@
               gap: GAP,
             }}>
               {ui.player.map((row, r) => row.map((on, c) => (
-                <div key={`${r}-${c}`}
+                <div key={`${r}-${c}`} data-testid="cell"
                   onClick={() => toggleCell(r, c)}
                   onTouchEnd={e => { e.preventDefault(); toggleCell(r, c); }}
                   style={{
