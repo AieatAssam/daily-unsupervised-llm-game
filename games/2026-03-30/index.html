@@ -12,7 +12,13 @@
     body { background: #050010; overflow: hidden; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -255,6 +261,7 @@
 
         function endGame() {
           S.phase = 'gameover';
+          localStorage.setItem('arcade.2026-03-30.best', String(Math.max(S.highScore, S.score)));
           if (S.score > S.highScore) {
             S.highScore = S.score;
             localStorage.setItem(HS_KEY, String(S.score));
@@ -513,7 +520,6 @@
           ctx.font = 'bold 24px Courier New';
           ctx.fillStyle = '#00ffff';
           ctx.shadowBlur = 18; ctx.shadowColor = '#00ffff';
-          ctx.fillText('▶  TAP OR CLICK TO START  ◀', W/2, H - 38);
           ctx.restore();
         }
 
@@ -546,16 +552,32 @@
           ctx.fillStyle = '#00ffff';
           ctx.shadowColor = '#00ffff';
           ctx.shadowBlur = 18;
-          ctx.fillText('TAP OR CLICK TO PLAY AGAIN', W/2, H/2 + 90);
           ctx.restore();
         }
 
         // ---- LOOP ----
         let rafId;
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[stateRef.current.phase] || 'playing'; },
+          get score() { return stateRef.current.score; },
+          // How far the wheel still has to turn, once it stops coasting, for the lowest orb to meet its colour.
+          get turn() {
+            const S = stateRef.current, orb = [...S.orbs].sort((a, b) => b.y - a.y)[0];
+            if (!orb) return null;
+            const left = -Math.PI / 2 - (orb.ci + 0.5) * 2 * Math.PI / S.numSegs - S.wheelAngle - S.wheelVel / Math.log(20);
+            return Math.atan2(Math.sin(left), Math.cos(left));
+          },
+        };
         function loop(ts) {
+          startBtn.hidden = stateRef.current.phase === 'playing';
+          startBtn.textContent = stateRef.current.phase === 'gameover' ? 'RETRY' : 'START';
           const S = stateRef.current;
           if (!S.lastTime) S.lastTime = ts;
-          const dt = Math.min((ts - S.lastTime) / 1000, 0.05);
+          const dt = Math.min((ts - S.lastTime) / 1000, 0.1);
           S.lastTime = ts;
           update(dt);
           draw();
@@ -574,22 +596,17 @@
           const S = stateRef.current;
           if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A') { S.keyLeft  = true; e.preventDefault(); }
           if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { S.keyRight = true; e.preventDefault(); }
-          if ((e.key === ' ' || e.key === 'Enter') && S.phase !== 'playing') startGame();
+          if ((e.key === ' ' || e.key === 'Enter') && !e.repeat && S.phase !== 'playing') startGame();
         }
         function onKeyUp(e) {
           const S = stateRef.current;
           if (e.key === 'ArrowLeft'  || e.key === 'a' || e.key === 'A') S.keyLeft  = false;
           if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') S.keyRight = false;
         }
-        function onClick() {
-          const S = stateRef.current;
-          if (S.phase !== 'playing') startGame();
-        }
-
         let lastTouchX = null;
         function onTouchStart(e) {
           const S = stateRef.current;
-          if (S.phase !== 'playing') { startGame(); return; }
+          if (S.phase !== 'playing') return;
           lastTouchX = e.touches[0].clientX;
         }
         function onTouchMove(e) {
@@ -607,7 +624,6 @@
 
         window.addEventListener('keydown',    onKeyDown);
         window.addEventListener('keyup',      onKeyUp);
-        window.addEventListener('click',      onClick);
         window.addEventListener('touchstart', onTouchStart, { passive: true });
         window.addEventListener('touchmove',  onTouchMove,  { passive: false });
         window.addEventListener('touchend',   onTouchEnd);
@@ -617,7 +633,6 @@
           window.removeEventListener('resize',     resize);
           window.removeEventListener('keydown',    onKeyDown);
           window.removeEventListener('keyup',      onKeyUp);
-          window.removeEventListener('click',      onClick);
           window.removeEventListener('touchstart', onTouchStart);
           window.removeEventListener('touchmove',  onTouchMove);
           window.removeEventListener('touchend',   onTouchEnd);

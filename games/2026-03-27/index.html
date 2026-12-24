@@ -12,7 +12,9 @@
     body { background: #000; overflow: hidden; font-family: Arial, sans-serif; user-select: none; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; touch-action: none; }
-  </style>
+      canvas { touch-action: none; }
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
   <script>
     // Initialize localStorage immediately (before React loads)
     try {
@@ -163,7 +165,7 @@
         g.score = 0;
         g.combo = 0;
         g.startTime = performance.now();
-        g.lastSpawn = performance.now() - g.spawnInterval + 500;
+        g.lastSpawn = performance.now() - 4000;
         g.spawnInterval = 4500;
         g.ballCount = 0;
         if (!g.audio) g.audio = initAudio();
@@ -178,15 +180,6 @@
         const g = gRef.current;
         const canvas = canvasRef.current;
 
-        if (g.phase === 'start') {
-          startGame(g, canvas);
-          return;
-        }
-        if (g.phase === 'gameover') {
-          g.spawnInterval = 4500;
-          startGame(g, canvas);
-          return;
-        }
         if (g.phase !== 'playing') return;
 
         // Find nearest ball within tap radius
@@ -234,6 +227,19 @@
         resize();
         window.addEventListener('resize', resize);
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[gRef.current.phase] || 'playing'; },
+          get score() { return gRef.current.score; },
+          get balls() { return gRef.current.balls.map(b => ({ x: b.x, y: b.y, vy: b.vy })); },
+        };
         function loop(ts) {
           const g = gRef.current;
           const W = canvas.width, H = canvas.height;
@@ -293,6 +299,7 @@
             }
 
             // Update balls
+            for (let n = stepsDue(); n > 0 && g.phase === 'playing'; n--) {
             const toRemove = new Set();
             for (const b of g.balls) {
               // Trail
@@ -323,6 +330,7 @@
 
                 if (g.lives <= 0) {
                   g.phase = 'gameover';
+                  localStorage.setItem('arcade.2026-03-27.best', String(Math.max(g.highScore, g.score)));
                   if (g.score > g.highScore) {
                     g.highScore = g.score;
                     localStorage.setItem('juggleRush_highScore', g.score.toString());
@@ -333,6 +341,7 @@
 
             if (toRemove.size > 0) {
               g.balls = g.balls.filter(b => !toRemove.has(b.id));
+            }
             }
 
             // Draw trails
@@ -437,16 +446,14 @@
         e.preventDefault();
         const canvas = canvasRef.current;
         const rect = canvas.getBoundingClientRect();
-        const src = e.touches ? e.touches[0] : e;
-        handleInput(src.clientX - rect.left, src.clientY - rect.top);
+        handleInput(e.clientX - rect.left, e.clientY - rect.top);
       }
 
       return (
         <div style={{ position: 'relative', width: '100vw', height: '100vh' }} id="game-root">
           <canvas
             ref={canvasRef}
-            onMouseDown={onPointerDown}
-            onTouchStart={onPointerDown}
+            onPointerDown={onPointerDown}
             style={{ display: 'block', cursor: 'crosshair' }}
           />
 
@@ -487,8 +494,6 @@
           {/* Start screen */}
           {ui.phase === 'start' && (
             <div
-              onMouseDown={onPointerDown}
-              onTouchStart={onPointerDown}
               style={{
                 position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
                 alignItems: 'center', justifyContent: 'center',
@@ -505,13 +510,14 @@
                 textShadow: '0 0 12px #ff00ff', letterSpacing: 2,
               }}>Keep all balls in the air!</div>
 
-              <div style={{
+              <button data-testid="start-btn" onClick={() => startGame(gRef.current, canvasRef.current)} style={{
+                cursor: 'pointer', fontFamily: 'inherit',
                 background: 'rgba(0,255,255,0.12)', border: '2px solid #00ffff',
                 borderRadius: 14, padding: '16px 48px', color: '#00ffff',
                 fontSize: 24, fontWeight: 'bold', letterSpacing: 3,
                 textShadow: '0 0 12px #00ffff',
                 boxShadow: '0 0 30px rgba(0,255,255,0.35)',
-              }}>TAP TO PLAY</div>
+              }}>TAP TO PLAY</button>
 
               <div style={{
                 marginTop: 40, color: '#aaa', fontSize: 14, lineHeight: 1.9,
@@ -534,8 +540,6 @@
           {/* Game Over screen */}
           {ui.phase === 'gameover' && (
             <div
-              onMouseDown={onPointerDown}
-              onTouchStart={onPointerDown}
               style={{
                 position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
                 alignItems: 'center', justifyContent: 'center',
@@ -566,13 +570,14 @@
                 Best: {ui.highScore}
               </div>
 
-              <div style={{
+              <button data-testid="start-btn" onClick={() => startGame(gRef.current, canvasRef.current)} style={{
+                cursor: 'pointer', fontFamily: 'inherit',
                 background: 'rgba(0,255,255,0.12)', border: '2px solid #00ffff',
                 borderRadius: 14, padding: '14px 44px', color: '#00ffff',
                 fontSize: 22, fontWeight: 'bold', letterSpacing: 3,
                 textShadow: '0 0 12px #00ffff',
                 boxShadow: '0 0 30px rgba(0,255,255,0.35)',
-              }}>PLAY AGAIN</div>
+              }}>PLAY AGAIN</button>
             </div>
           )}
         </div>

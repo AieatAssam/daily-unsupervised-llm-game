@@ -1,69 +1,63 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-26 Bubble Blitz', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-26/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+// Where a shot at this angle would stick, and how many bubbles of its colour would then touch.
+const tryShot = ({ W, H, R, colour, grid }, angle) => {
+  const cols = Math.floor(W / (R * 2)), at = (r, c) => ({ x: R + c * R * 2 + (r % 2 ? R : 0), y: R * 1.2 + r * R * Math.sqrt(3) });
+  const taken = grid.flatMap((row, r) => row.map((k, c) => k === null ? null : at(r, c)).filter(Boolean));
+  let x = W / 2, y = H - 72, vx = Math.cos(angle) * 11, vy = Math.sin(angle) * 11;
+  while (y >= R * 1.2 && !taken.some(t => Math.hypot(t.x - x, t.y - y) < R * 1.95)) {
+    x += vx; y += vy;
+    if (x < R) { x = R; vx *= -1; }
+    if (x > W - R) { x = W - R; vx *= -1; }
+  }
+  let spot = null, gap = Infinity;
+  for (let r = 0; r < 22; r++) for (let c = 0; c < cols - r % 2; c++) {
+    const p = at(r, c), d = Math.hypot(p.x - x, p.y - y);
+    if ((grid[r]?.[c] ?? null) === null && d < gap) { gap = d; spot = [r, c]; }
+  }
+  const seen = new Set(), queue = [spot];
+  while (queue.length) {
+    const [r, c] = queue.pop(), key = r + ',' + c;
+    if (seen.has(key) || (key !== spot.join() && grid[r]?.[c] !== colour)) continue;
+    seen.add(key);
+    const s = r % 2 ? 0 : -1;
+    queue.push([r - 1, c + s], [r - 1, c + s + 1], [r, c - 1], [r, c + 1], [r + 1, c + s], [r + 1, c + s + 1]);
+  }
+  return seen.size;
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-  });
+const shoot = async (page, mobile, angle) => {
+  const box = await canvasBox(page);
+  const x = box.x + box.width / 2 + Math.cos(angle) * 120, y = box.y + box.height - 72 + Math.sin(angle) * 120;
+  await (mobile ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+};
 
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id*="game"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-03-26',
+  // Skilled play: take the shot that joins the most bubbles of its colour.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const { phase, board, score } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing' || score >= 100) break;
+      if (!board.flying) {
+        const angles = Array.from({ length: 55 }, (_, i) => -0.2 - i * 0.05);
+        const best = angles.map(a => ({ a, n: tryShot(board, a) })).sort((a, b) => b.n - a.n || Math.abs(a.a + 1.57) - Math.abs(b.a + 1.57))[0];
+        await shoot(page, mobile, best.a);
+      }
+      await page.waitForTimeout(80);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing: shoot straight up until the bubbles reach the line.
+  lose: async page => {
+    const end = Date.now() + 90000;
+    while (Date.now() < end) {
+      const { phase, board } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      if (!board.flying) await shoot(page, false, -Math.PI / 2);
+      await page.waitForTimeout(60);
+    }
+  },
 });

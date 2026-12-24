@@ -12,7 +12,13 @@
     body { background: #000; overflow: hidden; }
     canvas { display: block; }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -92,7 +98,7 @@
           highScore: parseInt(localStorage.getItem('ricochet_highScore') || '0'),
           combo: 0,
           comboTimer: 0,
-          timeLeft: 90,
+          timeLeft: 60,
           bullets: [],
           targets: [],
           particles: [],
@@ -101,7 +107,6 @@
           mouseX: W / 2,
           mouseY: H / 3,
           bgHue: 220,
-          lastTime: 0,
           animId: null,
         };
 
@@ -110,7 +115,7 @@
           gs.score = 0;
           gs.combo = 0;
           gs.comboTimer = 0;
-          gs.timeLeft = 90;
+          gs.timeLeft = 60;
           gs.bullets = [];
           gs.targets = Array.from({ length: 6 }, () => makeTarget());
           gs.particles = [];
@@ -142,12 +147,6 @@
         function getPos(e) {
           const rect = canvas.getBoundingClientRect();
           const sx = W / rect.width, sy = H / rect.height;
-          if (e.touches && e.touches.length > 0) {
-            return {
-              x: (e.touches[0].clientX - rect.left) * sx,
-              y: (e.touches[0].clientY - rect.top) * sy,
-            };
-          }
           return {
             x: (e.clientX - rect.left) * sx,
             y: (e.clientY - rect.top) * sy,
@@ -164,17 +163,11 @@
           audio.resume();
           const p = getPos(e);
           gs.mouseX = p.x; gs.mouseY = p.y;
-          if (gs.phase === 'start' || gs.phase === 'gameover') {
-            resetGame();
-          } else if (gs.phase === 'playing') {
-            fireBullet(p.x, p.y);
-          }
+          fireBullet(p.x, p.y);
         }
 
-        canvas.addEventListener('mousemove', handleMove);
-        canvas.addEventListener('mousedown', handlePress);
-        canvas.addEventListener('touchmove', handleMove, { passive: true });
-        canvas.addEventListener('touchstart', handlePress, { passive: true });
+        canvas.addEventListener('pointermove', handleMove);
+        canvas.addEventListener('pointerdown', handlePress);
 
         // ─── UPDATE ───────────────────────────────────────────────
         function update(dt) {
@@ -185,6 +178,7 @@
           if (gs.timeLeft <= 0) {
             gs.timeLeft = 0;
             gs.phase = 'gameover';
+            localStorage.setItem('arcade.2026-03-29.best', String(Math.max(gs.highScore, gs.score)));
             if (gs.score > gs.highScore) {
               gs.highScore = gs.score;
               localStorage.setItem('ricochet_highScore', gs.highScore.toString());
@@ -199,7 +193,7 @@
           }
 
           // Targets drift faster as time runs out
-          const speedMult = 1 + (90 - gs.timeLeft) / 90 * 0.9;
+          const speedMult = 1 + (60 - gs.timeLeft) / 60 * 0.9;
           for (const t of gs.targets) {
             t.x += t.vx * speedMult;
             t.y += t.vy * speedMult;
@@ -504,7 +498,7 @@
           ctx.fillRect(bx, by, bw, bh);
           ctx.shadowBlur = 8; ctx.shadowColor = tColor;
           ctx.fillStyle = tColor;
-          ctx.fillRect(bx, by, bw * Math.max(0, gs.timeLeft / 90), bh);
+          ctx.fillRect(bx, by, bw * Math.max(0, gs.timeLeft / 60), bh);
 
           // Last 3s flash
           if (gs.timeLeft > 0 && gs.timeLeft < 3) {
@@ -527,8 +521,8 @@
           }
 
           // Hint (first 5 sec)
-          if (gs.timeLeft > 85) {
-            ctx.globalAlpha = (gs.timeLeft - 85) / 5;
+          if (gs.timeLeft > 55) {
+            ctx.globalAlpha = (gs.timeLeft - 55) / 5;
             ctx.fillStyle = '#ffffff';
             ctx.shadowColor = '#ffffff'; ctx.shadowBlur = 8;
             ctx.font = `${Math.floor(W * 0.03)}px 'Courier New', monospace`;
@@ -571,13 +565,12 @@
           ctx.shadowColor = '#00ffff';
           ctx.shadowBlur = 18;
           ctx.font = `bold ${Math.floor(W * 0.052)}px 'Courier New', monospace`;
-          ctx.fillText('TAP TO PLAY', W / 2, H * 0.82);
 
           if (gs.highScore > 0) {
             ctx.fillStyle = '#ffff00';
             ctx.shadowColor = '#ffff00';
             ctx.font = `${Math.floor(W * 0.038)}px 'Courier New', monospace`;
-            ctx.fillText(`BEST: ${gs.highScore}`, W / 2, H * 0.90);
+            ctx.fillText(`BEST: ${gs.highScore}`, W / 2, H * 0.82);
           }
           ctx.restore();
         }
@@ -621,16 +614,33 @@
           ctx.fillStyle = '#00ffff';
           ctx.shadowBlur = 16;
           ctx.font = `bold ${Math.floor(W * 0.048)}px 'Courier New', monospace`;
-          ctx.fillText('TAP TO PLAY AGAIN', W / 2, H * 0.72);
           ctx.restore();
         }
 
         // ─── LOOP ─────────────────────────────────────────────────
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { resetGame(); });
+        document.body.appendChild(startBtn);
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[gs.phase] || 'playing'; },
+          get score() { return gs.score; },
+          get gun() { return { x: W / 2, y: H - 52, loaded: gs.bullets.length < 3 }; },
+          get targets() { return gs.targets.map(t => ({ x: t.x, y: t.y, vx: t.vx, vy: t.vy })); },
+          get size() { return { w: W, h: H }; },
+        };
         function loop(ts) {
-          if (!gs.lastTime) gs.lastTime = ts;
-          const dt = Math.min((ts - gs.lastTime) / 1000, 0.05);
-          gs.lastTime = ts;
-          update(dt);
+          startBtn.hidden = gs.phase === 'playing';
+          startBtn.textContent = gs.phase === 'gameover' ? 'RETRY' : 'START';
+          for (let n = stepsDue(); n > 0; n--) update(1 / 60);
           draw(ts);
           gs.animId = requestAnimationFrame(loop);
         }
@@ -639,10 +649,8 @@
 
         return () => {
           cancelAnimationFrame(gs.animId);
-          canvas.removeEventListener('mousemove', handleMove);
-          canvas.removeEventListener('mousedown', handlePress);
-          canvas.removeEventListener('touchmove', handleMove);
-          canvas.removeEventListener('touchstart', handlePress);
+          canvas.removeEventListener('pointermove', handleMove);
+          canvas.removeEventListener('pointerdown', handlePress);
         };
       }, []);
 
