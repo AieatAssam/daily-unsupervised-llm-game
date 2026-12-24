@@ -12,7 +12,8 @@
     body { overflow: hidden; background: #05000f; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -50,7 +51,8 @@
     }
 
     // ─── Constants ──────────────────────────────────────────────────────────
-    const RING_R   = 195;  // ring radius (ring wall is here)
+    // Ring radius (ring wall is here); smaller where the screen is narrower than the ring
+    const RING_R   = Math.min(195, Math.floor(Math.min(window.innerWidth, window.innerHeight) / 2) - 10);
     const BALL_R   = 11;   // ball radius
     const GEM_R    = 9;    // gem collection radius
     const GRAVITY  = 0.28;
@@ -178,7 +180,7 @@
 
       function doInput() {
         const g = gRef.current;
-        if (g.phase !== 'playing') { startGame(); return; }
+        if (g.phase !== 'playing') return;
         g.ringDir *= -1;
         playReverse();
       }
@@ -321,6 +323,7 @@
                 g.vx = -nx * 10; g.vy = -ny * 10;
                 if (g.lives <= 0) {
                   g.phase = 'gameover';
+                  localStorage.setItem('arcade.2026-05-11.best', String(g.hiScore));
                 }
                 syncUi();
               }
@@ -533,8 +536,16 @@
           });
         }
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
         function loop() {
-          update();
+          for (let n = stepsDue(); n > 0; n--) update();
           draw();
           raf.current = requestAnimationFrame(loop);
         }
@@ -547,7 +558,21 @@
       }, []);
 
       // ── render UI overlay ────────────────────────────────────────────────
-      const handleBtn = useCallback((e) => { e.stopPropagation(); doInput(); }, []);
+      const handleBtn = useCallback((e) => { e.stopPropagation(); startGame(); }, []);
+
+      window.__game = {
+        get phase() { return { start: 'menu', gameover: 'over' }[gRef.current.phase] || 'playing'; },
+        get score() { return gRef.current.score; },
+        // How far round the ring each gem is from the ball, and which way the ring turns.
+        get gems() {
+          const g = gRef.current, ball = Math.atan2(g.by, g.bx);
+          return g.gems.filter(gem => !gem.collected).map(gem => {
+            const d = gem.angle + g.ringAngle - ball;
+            return Math.atan2(Math.sin(d), Math.cos(d));
+          });
+        },
+        get turning() { return gRef.current.ringDir; },
+      };
 
       return (
         <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
@@ -624,7 +649,7 @@
                   </span>
                 </div>
               )}
-              <button onClick={handleBtn} style={{
+              <button data-testid="start-btn" onClick={handleBtn} style={{
                 marginTop: 18, padding: '13px 52px', fontSize: 22, fontWeight: 'bold',
                 background: 'linear-gradient(135deg,#6600cc,#cc44ff)',
                 color: '#fff', border: 'none', borderRadius: 10, cursor: 'pointer',
@@ -658,7 +683,7 @@
               <div style={{ color: '#666', fontSize: 14 }}>
                 Level {ui.level} · Best {ui.hiScore.toLocaleString()}
               </div>
-              <button onClick={handleBtn} style={{
+              <button data-testid="start-btn" onClick={handleBtn} style={{
                 marginTop: 20, padding: '12px 44px', fontSize: 20, fontWeight: 'bold',
                 background: 'linear-gradient(135deg,#6600cc,#cc44ff)',
                 color: '#fff', border: 'none', borderRadius: 10, cursor: 'pointer',

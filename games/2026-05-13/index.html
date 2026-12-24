@@ -10,7 +10,8 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #000; overflow: hidden; user-select: none; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -156,6 +157,7 @@
           localStorage.setItem('arcSurge_highScore', String(s.score));
         }
         localStorage.setItem('arcSurge_score', String(s.score));
+        localStorage.setItem('arcade.2026-05-13.best', String(s.hs));
         if (intvRef.current) clearInterval(intvRef.current);
         audio.current?.over();
         setTick(t => t + 1);
@@ -214,15 +216,24 @@
         const resize = () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; };
         window.addEventListener('resize', resize);
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
         function loop() {
           const s   = st.current;
           const ctx = canvas.getContext('2d');
           const w   = canvas.width, h = canvas.height;
-          s.frame++;
+          const due = stepsDue();
+          s.frame += due;
           s.bgHue = (s.bgHue + 0.14) % 360;
 
           /* ── UPDATE ── */
-          if (s.phase === 'playing') {
+          for (let n = due; n > 0 && s.phase === 'playing'; n--) {
             s.comboT = Math.max(0, s.comboT - 1);
             if (s.comboT === 0 && s.combo > 0) s.combo = 0;
 
@@ -242,7 +253,7 @@
               s.lives--;
               s.combo = 0;
               audio.current?.miss();
-              if (s.lives <= 0) endGame();
+              if (s.lives <= 0 && s.phase === 'playing') endGame();
             });
             s.targets = s.targets.filter(t =>
               t.x >= -(TARGET_R * 5) && t.x <= w + TARGET_R * 5
@@ -484,7 +495,8 @@
 
       const onMouseDown = e => {
         const s = st.current;
-        if (s.phase === 'start' || s.phase === 'over') { startGame(); return; }
+        st.current.mx = e.clientX;
+        st.current.my = e.clientY;
         if (s.phase === 'playing') {
           s.pressing   = true;
           s.pressStart = Date.now();
@@ -512,58 +524,22 @@
         }
       };
 
-      const onTouchStart = e => {
-        e.preventDefault();
-        const t = e.touches[0] || e.changedTouches[0];
-        st.current.mx = t.clientX;
-        st.current.my = t.clientY;
-        const s = st.current;
-        if (s.phase === 'start' || s.phase === 'over') { startGame(); return; }
-        if (s.phase === 'playing') {
-          s.pressing   = true;
-          s.pressStart = Date.now();
-          s.pressX     = t.clientX;
-          s.pressY     = t.clientY;
-        }
-      };
-
-      const onTouchMove = e => {
-        e.preventDefault();
-        const t = e.touches[0];
-        if (t) {
-          st.current.mx = t.clientX;
-          st.current.my = t.clientY;
-          if (st.current.pressing) {
-            st.current.pressX = t.clientX;
-            st.current.pressY = t.clientY;
-          }
-        }
-      };
-
-      const onTouchEnd = e => {
-        e.preventDefault();
-        const s = st.current;
-        if (s.phase === 'playing' && s.pressing) {
-          const t = e.changedTouches[0];
-          const power = computePower(s.pressStart);
-          fire(t?.clientX ?? s.pressX, t?.clientY ?? s.pressY, power);
-          s.pressing = false;
-        }
-      };
-
       const s = st.current;
+
+      window.__game = {
+        phase: s.phase === 'start' ? 'menu' : s.phase,
+        get score() { return s.score; },
+        get targets() { return s.targets.map(t => ({ x: t.x, y: t.y, vx: t.vx * (1 + (90 - s.timeLeft) / 100), vy: t.vy })); },
+      };
 
       return (
         <div
-          style={{ position:'relative', width:'100vw', height:'100vh', overflow:'hidden',
+          style={{ position:'relative', width:'100vw', height:'100vh', overflow:'hidden', touchAction:'none',
                    fontFamily:'monospace', cursor: s.phase==='playing' ? 'crosshair' : 'pointer' }}
-          onMouseMove={onMouseMove}
-          onMouseDown={onMouseDown}
-          onMouseUp={onMouseUp}
-          onMouseLeave={onMouseLeave}
-          onTouchStart={onTouchStart}
-          onTouchMove={onTouchMove}
-          onTouchEnd={onTouchEnd}
+          onPointerMove={onMouseMove}
+          onPointerDown={onMouseDown}
+          onPointerUp={onMouseUp}
+          onPointerLeave={onMouseLeave}
         >
           <canvas
             ref={canvasRef}
@@ -640,12 +616,13 @@
                   Best: {s.hs.toLocaleString()}
                 </div>
               )}
-              <div style={{ color:'#00ffff', fontSize:20, padding:'12px 36px',
-                            border:'2px solid #00ffff', borderRadius:8,
+              <button data-testid="start-btn" onClick={startGame}
+                      style={{ color:'#00ffff', fontSize:20, padding:'12px 36px', background:'transparent',
+                            border:'2px solid #00ffff', borderRadius:8, fontFamily:'inherit', cursor:'pointer',
                             textShadow:'0 0 16px #00ffff',
                             boxShadow:'0 0 24px #00ffff44' }}>
-                CLICK TO PLAY
-              </div>
+                PLAY
+              </button>
             </div>
           )}
 
@@ -671,12 +648,13 @@
               <div style={{ color:'#334466', fontSize:15, marginBottom:34 }}>
                 Best: {s.hs.toLocaleString()}
               </div>
-              <div style={{ color:'#00ffff', fontSize:20, padding:'12px 36px',
-                            border:'2px solid #00ffff', borderRadius:8,
+              <button data-testid="start-btn" onClick={startGame}
+                      style={{ color:'#00ffff', fontSize:20, padding:'12px 36px', background:'transparent',
+                            border:'2px solid #00ffff', borderRadius:8, fontFamily:'inherit', cursor:'pointer',
                             textShadow:'0 0 16px #00ffff',
                             boxShadow:'0 0 24px #00ffff44' }}>
                 PLAY AGAIN
-              </div>
+              </button>
             </div>
           )}
         </div>

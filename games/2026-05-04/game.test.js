@@ -1,71 +1,39 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-04 Neon Drift', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-04/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Steer with the mouse, or with a finger that stays on the screen.
+const pointer = async (page, mobile) => {
+  if (!mobile) return (x, y) => page.mouse.move(x, y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async (x, y) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+    down = true;
+  };
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Title screen text should be visible
-    expect(gameContent).toContain('NEON DRIFT');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id*="game"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-05-04',
+  // Skilled play: stay in the middle of the road.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const steer = mobile && await pointer(page, true);
+    const end = Date.now() + 12000;
+    let held = null;
+    while (Date.now() < end) {
+      const { phase, drift } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const want = Math.abs(drift) < 12 ? null : drift > 0 ? 'ArrowRight' : 'ArrowLeft';
+      if (want !== held && (want || !mobile)) {
+        if (mobile) await steer(width * (want === 'ArrowRight' ? 0.8 : 0.2), height * 0.6);
+        else {
+          if (held) await page.keyboard.up(held);
+          if (want) await page.keyboard.down(want);
+        }
+        held = want;
+      }
+      await page.waitForTimeout(40);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+    if (held && !mobile) await page.keyboard.up(held);
+  },
+  // Losing needs no input: the road bends away three times.
 });

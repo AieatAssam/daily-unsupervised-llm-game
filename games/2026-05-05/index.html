@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #060010; overflow: hidden; font-family: 'Courier New', monospace; user-select: none; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -131,16 +132,15 @@
         }
       };
 
+      const startGame = () => {
+        if (!canvasRef.current) return;
+        stateRef.current = initState(canvasRef.current);
+        syncUi();
+      };
+
       const handleInput = useCallback(() => {
         const s = stateRef.current;
-        if (!s || s.phase === 'start' || s.phase === 'gameover') {
-          const canvas = canvasRef.current;
-          if (!canvas) return;
-          stateRef.current = initState(canvas);
-          syncUi();
-          return;
-        }
-        if (s.phase !== 'playing') return;
+        if (!s || s.phase !== 'playing') return;
         s.dir *= -1;
         s.reverseFlash = 10;
         sfx.reverse();
@@ -153,7 +153,8 @@
         const onKey = (e) => {
           if (['Space', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.code)) {
             e.preventDefault();
-            handleInput();
+            if (e.code === 'Space' && !e.repeat && (!stateRef.current || stateRef.current.phase === 'gameover')) startGame();
+            else handleInput();
           }
         };
         window.addEventListener('keydown', onKey);
@@ -177,6 +178,14 @@
         resize();
         window.addEventListener('resize', resize);
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
         const loop = () => {
           const ctx = canvas.getContext('2d');
           const W = canvas.width, H = canvas.height;
@@ -202,8 +211,8 @@
             return;
           }
 
+          for (let n = stepsDue(); n > 0; n--) {
           s.frame++;
-
           if (s.phase === 'playing') {
             // Update ball position
             s.angle += s.angleSpeed * s.dir;
@@ -270,6 +279,7 @@
                   s.deathTimer = 110;
                   const hs = parseInt(localStorage.getItem(LS_KEY) || '0');
                   if (s.score > hs) localStorage.setItem(LS_KEY, String(s.score));
+                  localStorage.setItem('arcade.2026-05-05.best', String(Math.max(s.score, hs)));
                 }
                 syncUi();
               }
@@ -280,6 +290,7 @@
               s.phase = 'gameover';
               syncUi();
             }
+          }
           }
 
           // Update particles
@@ -466,11 +477,20 @@
         ? (stateRef.current && stateRef.current.dir > 0 ? '#00ffff' : '#ff50dc')
         : '#00ffff';
 
+      window.__game = {
+        get phase() { return { start: 'menu', gameover: 'over' }[stateRef.current?.phase || 'start'] || 'playing'; },
+        get score() { return stateRef.current?.score || 0; },
+        get orbit() { const s = stateRef.current; return s && { angle: s.angle, turning: s.dir, speed: s.angleSpeed, radius: s.orbitR }; },
+        get enemies() {
+          const s = stateRef.current;
+          return s ? s.enemies.map(e => ({ angle: Math.atan2(e.y - s.cy, e.x - s.cx), from: Math.hypot(e.x - s.cx, e.y - s.cy), speed: e.spd })) : [];
+        },
+      };
+
       return (
         <div
           style={{ position: 'relative', width: '100vw', height: '100vh', touchAction: 'none' }}
-          onClick={handleInput}
-          onTouchStart={(e) => { e.preventDefault(); handleInput(); }}
+          onPointerDown={handleInput}
         >
           <canvas ref={canvasRef} style={{ position: 'absolute', top: 0, left: 0 }} />
 
@@ -550,14 +570,15 @@
                   BEST: {ui.highScore.toLocaleString()}
                 </div>
               )}
-              <div style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
+                border: 'none', fontFamily: 'inherit',
                 background: 'linear-gradient(135deg, #0088ff, #00ffcc)',
                 color: '#000', fontSize: 22, fontWeight: 'bold',
                 padding: '14px 52px', borderRadius: 4, cursor: 'pointer',
                 boxShadow: '0 0 30px rgba(0,200,255,0.5)',
               }}>
-                TAP TO PLAY
-              </div>
+                PLAY
+              </button>
               <div style={{ color: '#446', fontSize: 12, marginTop: 24 }}>
                 ● Red circles  ■ Gold squares  ▲ Purple triangles
               </div>
@@ -584,14 +605,15 @@
               <div style={{ color: '#ffaa00', fontSize: 18, textShadow: '0 0 10px #ffaa00', marginBottom: 40 }}>
                 BEST: {ui.highScore.toLocaleString()}
               </div>
-              <div style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
+                border: 'none', fontFamily: 'inherit',
                 background: 'linear-gradient(135deg, #ff3366, #ff8800)',
                 color: '#fff', fontSize: 22, fontWeight: 'bold',
                 padding: '14px 52px', borderRadius: 4, cursor: 'pointer',
                 boxShadow: '0 0 30px rgba(255,50,100,0.5)',
               }}>
-                TAP TO RETRY
-              </div>
+                RETRY
+              </button>
             </div>
           )}
         </div>

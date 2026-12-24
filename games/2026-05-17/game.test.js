@@ -1,70 +1,36 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-17 Prism Sum', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-17/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Title visible
-    expect(gameContent).toContain('PRISM SUM');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+// The fewest prisms that add up to the target, as positions in the grid.
+const pick = (grid, target) => {
+  let ways = [{ sum: 0, cells: [] }];
+  for (let size = 0; size < 8; size++) {
+    const next = new Map();
+    for (const { sum, cells } of ways) {
+      for (let i = (cells.at(-1) ?? -1) + 1; i < grid.length; i++) {
+        const total = sum + grid[i];
+        if (total === target) return [...cells, i];
+        if (total < target) next.set(`${total},${i}`, { sum: total, cells: [...cells, i] });
+      }
     }
+    ways = [...next.values()];
+  }
+  return [];
+};
 
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-05-17',
+  // Skilled play: add up to the target, five times.
+  play: async (page, { mobile }) => {
+    for (let round = 0; round < 5; round++) {
+      await page.waitForFunction(() => !window.__game.busy, null, { timeout: 5000 });
+      const { phase, grid, target } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      for (const i of pick(grid, target)) {
+        const cell = page.getByTestId('prism').nth(i);
+        await (mobile ? cell.tap() : cell.click());
+      }
+      await page.waitForTimeout(700);
+    }
+  },
+  // Losing needs no input: the clock runs out.
 });
