@@ -1,150 +1,30 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-31 Neon Angler', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-31/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
+// Cast ahead of a fish; `hook` says whether to strike when it bites.
+const angle = async (page, { hook, ms, mobile }) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const g = await page.evaluate(() => window.__game);
+    if (g.phase !== 'playing') break;
+    const press = async (x, y) => {
+      const box = await canvasBox(page);
+      const at = [box.x + x * box.width / 800, box.y + y * box.height / 600];
+      await (mobile ? page.touchscreen.tap(...at) : page.mouse.click(...at));
+    };
+    if (g.step === 'IDLE') {
+      const spots = g.fish.map(f => ({ x: f.x + f.vx * 1.2, y: f.y })).filter(f => f.x > 180 && f.x < 760 && f.y < 550);
+      if (spots.length) await press(spots[0].x, spots[0].y);
+    } else if (g.step === 'BITE' && hook && !g.danger) await press(400, 400);
+    await page.waitForTimeout(60);
+  }
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    await expect(canvas).toBeVisible();
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(100);
-    expect(box.height).toBeGreaterThan(100);
-  });
-
-  test('game responds to user input - click to start and cast', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Click title screen to start
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(600);
-
-    // Click in water area (lower 65% of canvas) to cast
-    const waterY = box.y + box.height * 0.45;
-    await page.mouse.click(box.x + box.width * 0.55, waterY);
-    await page.waitForTimeout(800);
-
-    // Move mouse around water area
-    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.6);
-    await page.waitForTimeout(200);
-    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.5);
-    await page.waitForTimeout(200);
-
-    // Click again in water (another cast position)
-    await page.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.6);
-    await page.waitForTimeout(600);
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Start game
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(300);
-
-    // Rapid clicks in various water positions
-    for (let i = 0; i < 25; i++) {
-      const fx = 0.2 + (i % 7) * 0.1;
-      const fy = 0.4 + (i % 5) * 0.1;
-      await page.mouse.click(box.x + box.width * fx, box.y + box.height * fy);
-      await page.waitForTimeout(50);
-    }
-
-    // Space key presses
-    for (let i = 0; i < 5; i++) {
-      await page.keyboard.press('Space');
-      await page.waitForTimeout(60);
-    }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works at 375px mobile viewport with tap', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-07-31/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Tap title to start
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(500);
-
-    // Tap water area to cast
-    await page.touchscreen.tap(box.x + box.width * 0.55, box.y + box.height * 0.55);
-    await page.waitForTimeout(400);
-
-    await page.touchscreen.tap(box.x + box.width * 0.65, box.y + box.height * 0.6);
-    await page.waitForTimeout(400);
-
-    await expect(canvas).toBeVisible();
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    // Pre-seed the key
-    await page.evaluate(() => {
-      localStorage.setItem('neonangler_hs', '0');
-    });
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Start game (initGame writes hi-score key)
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(600);
-
-    // Cast into water
-    await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.55);
-    await page.waitForTimeout(500);
-
-    // Wait and keep clicking to interact with any bites
-    for (let i = 0; i < 8; i++) {
-      await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.55);
-      await page.waitForTimeout(400);
-    }
-
-    await page.waitForTimeout(4000);
-
-    const val = await page.evaluate(() => localStorage.getItem('neonangler_hs'));
-    expect(val).not.toBeNull();
-    expect(parseInt(val)).toBeGreaterThanOrEqual(0);
-  });
+defineGameSuite({
+  id: '2026-07-31',
+  // Skilled play: cast at a fish and strike when it bites.
+  play: (page, { mobile }) => angle(page, { hook: true, ms: 16000, mobile }),
+  // Losing: let every fish get away.
+  lose: page => angle(page, { hook: false, ms: 85000 }),
 });

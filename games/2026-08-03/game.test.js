@@ -1,1 +1,17 @@
-import{test,expect}from'@playwright/test';import{assertInputResponds,assertMobilePlayable,assertPerformanceTuned}from'../../scripts/playability-harness.js';test.describe('2026-08-03 Skyhook',()=>{test.beforeEach(async({page})=>{await page.goto('/games/2026-08-03/index.html');await page.waitForLoadState('domcontentloaded');await page.waitForTimeout(500)});test('game loads without page errors',async({page})=>{const e=[];page.on('pageerror',x=>e.push(x));await page.waitForTimeout(500);expect(e).toHaveLength(0)});test('game renders core elements',async({page})=>{await expect(page.locator('canvas')).toBeVisible();await expect(page.locator('[data-testid="start-btn"]')).toBeVisible();expect(await page.locator('body').textContent()).toContain('SKYHOOK')});test('controls produce observable game-state change',async({page})=>{await page.locator('[data-testid="start-btn"]').click();await assertInputResponds(page,{controls:'click/tap',target:'canvas'})});test('game survives rapid input and stays responsive',async({page})=>{await page.locator('[data-testid="start-btn"]').click();const b=await page.locator('canvas').boundingBox();for(let i=0;i<30;i++){await page.mouse.move(b.x+(i*23)%b.width,b.y+b.height*.75);await page.mouse.click(b.x+(i*23)%b.width,b.y+b.height*.75);await page.waitForTimeout(20)}await assertInputResponds(page,{controls:'drag/click',target:'canvas'})});test('game is mobile playable at 375px',async({browser})=>{const c=await browser.newContext({viewport:{width:375,height:667},hasTouch:true}),p=await c.newPage();await p.goto('/games/2026-08-03/index.html');await p.waitForLoadState('domcontentloaded');await p.locator('[data-testid="start-btn"]').tap();await assertMobilePlayable(p,{controls:'tap',buttonSelector:'[data-testid="start-btn"],canvas'});await c.close()});test('game writes score/high-score key to localStorage',async({page})=>{expect(await page.evaluate(()=>localStorage.getItem('skyhookHighScore'))).not.toBeNull()});test('game is performance tuned during play',async({page})=>{await page.locator('[data-testid="start-btn"]').click();await assertPerformanceTuned(page,{minFps:30})})});
+import { defineGameSuite } from '../../scripts/game-suite.js';
+
+defineGameSuite({
+  id: '2026-08-03',
+  // Skilled play: hook each cyan light as it enters the reel zone.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const light = g.lights[0];
+      if (light) await (mobile ? page.touchscreen.tap(light.x, light.y) : page.mouse.click(light.x, light.y));
+      await page.waitForTimeout(40);
+    }
+  },
+  // Losing needs no input: three lights fall past the hook.
+});
