@@ -12,7 +12,13 @@
     body { background: #0a0012; overflow: hidden; font-family: 'Courier New', monospace; }
     canvas { display: block; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -186,8 +192,8 @@
         // Update waves
         state.strings.forEach(s => {
           s.waves = s.waves.filter(w => {
-            w.leftX -= w.speed;
-            w.rightX += w.speed;
+            w.leftX -= w.speed * dt;
+            w.rightX += w.speed * dt;
             // Kill wave if both edges off screen
             if (w.leftX < -50 && w.rightX > state.w + 50) return false;
             return true;
@@ -208,7 +214,7 @@
         // Update enemies
         const killList = [];
         state.enemies = state.enemies.filter(e => {
-          e.x += e.vx;
+          e.x += e.vx * dt;
           const str = state.strings[e.stringIndex];
 
           // Check wave collision
@@ -265,6 +271,7 @@
             });
             if (state.lives <= 0) {
               state.phase = 'gameover';
+              localStorage.setItem('arcade.2026-05-21.best', String(Math.max(state.score, state.highScore)));
               if (state.score > state.highScore) {
                 state.highScore = state.score;
                 localStorage.setItem('stringStrikeHigh', state.score);
@@ -575,7 +582,6 @@
         ctx.textAlign = 'center';
         const pulse = 0.7 + 0.3 * Math.sin(Date.now() * 0.003);
         ctx.globalAlpha = pulse;
-        ctx.fillText('CLICK / TAP TO PLAY', w/2, h * 0.83);
         ctx.restore();
       }
 
@@ -616,7 +622,6 @@
         ctx.textAlign = 'center';
         const pulse = 0.7 + 0.3 * Math.sin(Date.now() * 0.003);
         ctx.globalAlpha = pulse;
-        ctx.fillText('CLICK TO PLAY AGAIN', w/2, h * 0.75);
         ctx.restore();
       }
 
@@ -633,7 +638,17 @@
         resize();
         window.addEventListener('resize', resize);
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { animPhase = 'playing'; state = initState(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[animPhase] || 'playing'; },
+          get score() { return state ? state.score : 0; },
+        };
         function loop(ts) {
+          startBtn.hidden = animPhase === 'playing';
+          startBtn.textContent = animPhase === 'gameover' ? 'RETRY' : 'START';
           rafRef.current = requestAnimationFrame(loop);
           const dt = Math.min(ts - lastTime, 50);
           lastTime = ts;
@@ -659,18 +674,6 @@
         rafRef.current = requestAnimationFrame(loop);
 
         function handleInteract(ex, ey) {
-          if (animPhase === 'start') {
-            animPhase = 'playing';
-            state = initState();
-            setUi({ score: 0, lives: 3, combo: 0, highScore: state.highScore, phase: 'playing' });
-            return;
-          }
-          if (animPhase === 'gameover') {
-            animPhase = 'playing';
-            state = initState();
-            setUi({ score: 0, lives: 3, combo: 0, highScore: state.highScore, phase: 'playing' });
-            return;
-          }
           if (animPhase === 'playing' && state) {
             pluckString(state, ex, ey);
           }

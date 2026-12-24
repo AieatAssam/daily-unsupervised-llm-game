@@ -19,7 +19,8 @@
       font-family: 'Courier New', monospace;
     }
     #root { width: 100%; height: 100vh; display: flex; align-items: center; justify-content: center; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -197,6 +198,8 @@
             cells.push({ r: nr, c: nc });
             if (gs.grid[nr][nc] === 2) {
               gs.grid[nr][nc] = 0;
+              scoreRef.current += 10;
+              setScore(scoreRef.current);
               // reveal powerup
               const pu = gs.powerups.find(p => p.r === nr && p.c === nc && p.hidden);
               if (pu) pu.hidden = false;
@@ -493,6 +496,27 @@
           }
 
           // bomb timers
+          const hurtPlayer = () => {
+            livesRef.current--;
+            setLives(livesRef.current);
+            if (livesRef.current <= 0) {
+              p.alive = false;
+              if (scoreRef.current > highScore) {
+                setHighScore(scoreRef.current);
+                localStorage.setItem('blastZoneHighScore', scoreRef.current);
+              }
+              localStorage.setItem('arcade.2026-05-24.best', String(Math.max(scoreRef.current, highScore)));
+              setTimeout(() => setOverlay('dead'), 800);
+            } else {
+              p.invincible = 2500;
+              // reset position
+              p.r = 1; p.c = 1;
+            }
+            playExplosion();
+          };
+          // Running into an enemy costs a life.
+          if (p.alive && p.invincible <= 0 && gs.enemies.some(e => e.alive && e.r === p.r && e.c === p.c)) hurtPlayer();
+
           for (const bomb of gs.bombs) {
             if (!bomb.exploded) {
               bomb.timer -= dt;
@@ -520,21 +544,7 @@
               }
               // kill player
               if (p.alive && p.invincible <= 0 && p.r === r && p.c === c) {
-                livesRef.current--;
-                setLives(livesRef.current);
-                if (livesRef.current <= 0) {
-                  p.alive = false;
-                  if (scoreRef.current > highScore) {
-                    setHighScore(scoreRef.current);
-                    localStorage.setItem('blastZoneHighScore', scoreRef.current);
-                  }
-                  setTimeout(() => setOverlay('dead'), 800);
-                } else {
-                  p.invincible = 2500;
-                  // reset position
-                  p.r = 1; p.c = 1;
-                }
-                playExplosion();
+                hurtPlayer();
               }
             }
           }
@@ -561,7 +571,8 @@
           gs.particles = gs.particles.filter(p => p.life > 0);
 
           // check level clear
-          if (gs.enemies.every(e => !e.alive)) {
+          if (p.alive && !gs.cleared && gs.enemies.every(e => !e.alive)) {
+            gs.cleared = true;
             const bonus = 500 * levelRef.current;
             scoreRef.current += bonus;
             setScore(scoreRef.current);
@@ -571,6 +582,7 @@
                 setHighScore(scoreRef.current);
                 localStorage.setItem('blastZoneHighScore', scoreRef.current);
               }
+              localStorage.setItem('arcade.2026-05-24.best', String(Math.max(scoreRef.current, highScore)));
               setTimeout(() => setOverlay('win'), 800);
             } else {
               levelRef.current++;
@@ -608,6 +620,19 @@
 
       const W = Math.min(window.innerWidth, COLS * CELL + 20);
       const H = Math.min(window.innerHeight - 160, ROWS * CELL + 20);
+
+      window.__game = {
+        phase: overlay === 'start' ? 'menu' : overlay === 'playing' ? 'playing' : 'over', score: score,
+        get arena() {
+          const g = stateRef.current;
+          return g && {
+            grid: g.grid, me: { r: g.player.r, c: g.player.c }, range: g.player.bombRange, invincible: g.player.invincible > 0,
+            enemies: g.enemies.filter(e => e.alive).map(e => ({ r: e.r, c: e.c })),
+            bombs: g.bombs.filter(b => !b.exploded).map(b => ({ r: b.r, c: b.c, range: b.range })),
+            fire: g.explosions.flatMap(e => e.cells),
+          };
+        },
+      };
 
       return (
         <div style={{ display:'flex', flexDirection:'column', alignItems:'center', width:'100vw', height:'100vh', position:'relative' }}>
@@ -663,7 +688,7 @@
                 <div style={{ color:'#ffee00', fontSize:'12px', marginBottom:24 }}>
                   Best: {highScore}
                 </div>
-                <button onClick={startGame} style={{
+                <button data-testid="start-btn" onClick={startGame} style={{
                   background:'linear-gradient(135deg,#00ccdd,#aa44ff)',
                   border:'none', color:'#fff', padding:'14px 40px',
                   fontSize:'18px', fontWeight:'bold', cursor:'pointer',
@@ -684,7 +709,7 @@
                   textShadow:'0 0 20px #ff2266', marginBottom:8, fontFamily:'Courier New' }}>BLASTED!</div>
                 <div style={{ color:'#ffee00', fontSize:'22px', marginBottom:4 }}>Score: {score}</div>
                 <div style={{ color:'#888', fontSize:'14px', marginBottom:20 }}>Best: {highScore}</div>
-                <button onClick={startGame} style={{
+                <button data-testid="start-btn" onClick={startGame} style={{
                   background:'linear-gradient(135deg,#ff2266,#aa44ff)',
                   border:'none', color:'#fff', padding:'12px 36px',
                   fontSize:'16px', fontWeight:'bold', cursor:'pointer',
@@ -704,7 +729,7 @@
                   textShadow:'0 0 20px #ffee00', marginBottom:8, fontFamily:'Courier New' }}>ZONE CLEARED!</div>
                 <div style={{ color:'#00ffee', fontSize:'22px', marginBottom:4 }}>Score: {score}</div>
                 <div style={{ color:'#888', fontSize:'14px', marginBottom:20 }}>Best: {highScore}</div>
-                <button onClick={startGame} style={{
+                <button data-testid="start-btn" onClick={startGame} style={{
                   background:'linear-gradient(135deg,#ffee00,#ff6600)',
                   border:'none', color:'#000', padding:'12px 36px',
                   fontSize:'16px', fontWeight:'bold', cursor:'pointer',
@@ -716,21 +741,21 @@
 
           {/* Mobile D-Pad + Bomb button */}
           <div style={{ display:'flex', flexDirection:'column', alignItems:'center', marginTop:8, gap:4 }}>
-            <button onTouchStart={()=>handleMobileDir(-1,0)} onClick={()=>handleMobileDir(-1,0)}
+            <button data-testid="up" onPointerDown={()=>handleMobileDir(-1,0)}
               style={btnStyle}>▲</button>
             <div style={{ display:'flex', gap:4 }}>
-              <button onTouchStart={()=>handleMobileDir(0,-1)} onClick={()=>handleMobileDir(0,-1)}
+              <button data-testid="left" onPointerDown={()=>handleMobileDir(0,-1)}
                 style={btnStyle}>◀</button>
               <button
-                onTouchStart={(e)=>{e.preventDefault();if(stateRef.current)placeBomb(stateRef.current);}}
-                onClick={()=>{if(stateRef.current)placeBomb(stateRef.current);}}
+                data-testid="bomb"
+                onPointerDown={()=>{if(stateRef.current)placeBomb(stateRef.current);}}
                 style={{...btnStyle, background:'#ff880033', color:'#ff8800', fontSize:'11px', width:44, height:44}}>
                 BOMB
               </button>
-              <button onTouchStart={()=>handleMobileDir(0,1)} onClick={()=>handleMobileDir(0,1)}
+              <button data-testid="right" onPointerDown={()=>handleMobileDir(0,1)}
                 style={btnStyle}>▶</button>
             </div>
-            <button onTouchStart={()=>handleMobileDir(1,0)} onClick={()=>handleMobileDir(1,0)}
+            <button data-testid="down" onPointerDown={()=>handleMobileDir(1,0)}
               style={btnStyle}>▼</button>
           </div>
         </div>

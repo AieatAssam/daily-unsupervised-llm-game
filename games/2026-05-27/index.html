@@ -47,7 +47,8 @@
       0%   { transform: translate(0,0) scale(1); opacity:1; }
       100% { transform: translate(var(--tx), var(--ty)) scale(0); opacity:0; }
     }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -189,6 +190,12 @@
 
       const timerRef = useRef(null);
       const cellRefs = useRef({});
+      // The letters picked so far, always up to date: a quick drag can end before React redraws.
+      const selRef = useRef([]);
+      const select = next => {
+        selRef.current = typeof next==='function' ? next(selRef.current) : next;
+        setSelectedCells(selRef.current);
+      };
 
       function initGame() {
         if(!audioRef.current) audioRef.current = createAudio();
@@ -227,7 +234,7 @@
         if(phase==='gameover'){
           setHighScore(prev=>{
             const next=Math.max(prev,score);
-            try{ localStorage.setItem('neonWordHuntHigh',String(next)); } catch(e){}
+            try{ localStorage.setItem('neonWordHuntHigh',String(next)); localStorage.setItem('arcade.2026-05-27.best',String(next)); } catch(e){}
             return next;
           });
         }
@@ -275,7 +282,7 @@
       function startDrag(r,c){
         if(phase!=='playing') return;
         setDragging(true);
-        setSelectedCells([{r,c}]);
+        select([{r,c}]);
         playSelect(audioRef.current);
       }
 
@@ -283,7 +290,7 @@
         if(!dragging||phase!=='playing') return;
         const cell=getCellFromPoint(clientX,clientY);
         if(!cell) return;
-        setSelectedCells(prev=>{
+        select(prev=>{
           if(prev.length===0) return prev;
           const last=prev[prev.length-1];
           if(last.r===cell.r&&last.c===cell.c) return prev;
@@ -301,8 +308,8 @@
       function endDrag(){
         if(!dragging) return;
         setDragging(false);
-        checkWord(selectedCells);
-        setSelectedCells([]);
+        checkWord(selRef.current);
+        select([]);
       }
 
       function checkWord(cells){
@@ -405,6 +412,17 @@
         return ()=>window.removeEventListener('resize',resize);
       },[]);
 
+      window.__game = {
+        phase: phase==='start'?'menu':phase==='gameover'?'over':'playing', score: score,
+        // Where the letters of each word still to find are on the screen.
+        get hidden() {
+          return words.filter(w=>!foundWords.includes(w)).map(w=>wordCells[w].map(([r,c])=>{
+            const b=cellRefs.current[cellKey(r,c)].getBoundingClientRect();
+            return {x:b.left+b.width/2, y:b.top+b.height/2};
+          }));
+        },
+      };
+
       return (
         <div style={{
           width:'100vw', height:'100vh',
@@ -412,10 +430,9 @@
           display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center',
           userSelect:'none', overflow:'hidden', position:'relative',
         }}
-          onMouseMove={dragging?onPointerMove:undefined}
-          onMouseUp={dragging?onPointerUp:undefined}
-          onTouchMove={dragging?onPointerMove:undefined}
-          onTouchEnd={dragging?onPointerUp:undefined}
+          onPointerMove={dragging?onPointerMove:undefined}
+          onPointerUp={dragging?onPointerUp:undefined}
+          onPointerCancel={dragging?onPointerUp:undefined}
         >
           {/* Background glow orbs */}
           {[...Array(6)].map((_,i)=>(
@@ -483,7 +500,7 @@
                 90 seconds · Horizontal · Vertical · Diagonal
               </div>
               {highScore>0&&<div style={{color:'#ffdd00',fontSize:16}}>Best: {highScore.toLocaleString()}</div>}
-              <button onClick={initGame} style={{
+              <button data-testid="start-btn" onClick={initGame} style={{
                 padding:'14px 48px', fontSize:22, fontWeight:'bold',
                 background:'linear-gradient(90deg,#00ffcc,#0088ff)',
                 border:'none', borderRadius:50, cursor:'pointer',
@@ -515,7 +532,7 @@
                   textShadow:'0 0 12px #ffdd00'}}>🏆 NEW HIGH SCORE!</div>
               )}
               <div style={{color:'#ffdd00',fontSize:14}}>Best: {highScore.toLocaleString()}</div>
-              <button onClick={initGame} style={{
+              <button data-testid="start-btn" onClick={initGame} style={{
                 padding:'14px 48px', fontSize:22, fontWeight:'bold',
                 background:'linear-gradient(90deg,#ff00ff,#8800ff)',
                 border:'none', borderRadius:50, cursor:'pointer',
@@ -586,8 +603,7 @@
                   return (
                     <div key={key}
                       ref={el=>cellRefs.current[key]=el}
-                      onMouseDown={e=>{e.preventDefault();onPointerDown(e,r,c);}}
-                      onTouchStart={e=>{e.preventDefault();onPointerDown(e,r,c);}}
+                      onPointerDown={e=>onPointerDown(e,r,c)}
                       style={{
                         width:cellSize, height:cellSize,
                         display:'flex', alignItems:'center', justifyContent:'center',

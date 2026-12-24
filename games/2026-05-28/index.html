@@ -20,7 +20,8 @@
       color: #fff;
     }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -165,7 +166,7 @@
       }
 
       // Time limit: 90s for lvl1, decreasing
-      const timeLimit = Math.max(30, 90 - (lvl - 1) * 6);
+      const timeLimit = Math.max(30, 60 - (lvl - 1) * 4);
 
       return { sourcePos, targets, obstacles, timeLimit, lvl };
     }
@@ -225,7 +226,9 @@
         return () => clearInterval(id);
       }, []);
 
+      const solvedRef = useRef(false); // a solved board is locked until the next one, so it pays out once
       const initLevel = useCallback((lvl) => {
+        solvedRef.current = false;
         const data = generateLevel(lvl);
         setLevelData(data);
         setMirrors({});
@@ -266,6 +269,7 @@
 
         // Check win: all targets hit
         if (ht.size === levelData.targets.length && levelData.targets.length > 0) {
+          solvedRef.current = true;
           clearInterval(timerRef.current);
           playWin();
           setFlash(true);
@@ -279,7 +283,7 @@
             setFlash(false);
             if (level >= 10) {
               setScreen('gameover');
-              setHighScore(hs => { const n = Math.max(hs, score + earned); localStorage.setItem('mirrorBlazeHighScore', n); return n; });
+              setHighScore(hs => { const n = Math.max(hs, score + earned); localStorage.setItem('mirrorBlazeHighScore', n); localStorage.setItem('arcade.2026-05-28.best', String(n)); return n; });
             } else {
               setLevel(l => { const nl = l + 1; initLevel(nl); return nl; });
             }
@@ -297,7 +301,7 @@
               clearInterval(timerRef.current);
               playGameOver();
               setScreen('gameover');
-              setHighScore(hs => { const n = Math.max(hs, score); localStorage.setItem('mirrorBlazeHighScore', n); return n; });
+              setHighScore(hs => { const n = Math.max(hs, score); localStorage.setItem('mirrorBlazeHighScore', n); localStorage.setItem('arcade.2026-05-28.best', String(n)); return n; });
               return 0;
             }
             return t - 1;
@@ -307,7 +311,7 @@
       }, [screen, level]);
 
       const handleCellClick = useCallback((x, y) => {
-        if (screen !== 'play' || !levelData) return;
+        if (screen !== 'play' || !levelData || solvedRef.current) return;
         if (levelData.obstacles.has(`${x},${y}`)) return;
         // Don't place on source
         if (levelData.sourcePos.x === x && levelData.sourcePos.y === y) return;
@@ -393,6 +397,12 @@
         );
       };
 
+      window.__game = {
+        phase: screen === 'start' ? 'menu' : screen === 'gameover' ? 'over' : 'playing', score: score,
+        level, cell: CELL, size: GRID,
+        get board() { return levelData && { source: levelData.sourcePos, targets: levelData.targets, blocks: [...levelData.obstacles] }; },
+      };
+
       if (screen === 'start') {
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
@@ -410,7 +420,7 @@
             <div style={{ color: '#888', fontSize: 'clamp(11px,2vw,14px)', textAlign: 'center' }}>
               10 levels · Chain solves for combos · Beat the clock!
             </div>
-            <button onClick={startGame} style={{
+            <button data-testid="start-btn" onClick={startGame} style={{
               marginTop: 16, padding: '14px 48px', fontSize: 20, fontWeight: 'bold',
               background: 'linear-gradient(135deg,#00ffff22,#ff00ff22)', border: '2px solid #00ffff',
               color: '#00ffff', borderRadius: 8, cursor: 'pointer', fontFamily: 'Courier New',
@@ -423,7 +433,7 @@
       }
 
       if (screen === 'gameover') {
-        const isWin = level > 10;
+        const isWin = level >= 10 && timeLeft > 0;
         return (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
             width: '100vw', height: '100vh', background: `radial-gradient(ellipse at center, #1a0030 0%, #0a0015 100%)`, gap: 16 }}>
@@ -434,7 +444,7 @@
             <div style={{ color: '#aaf', fontSize: 22 }}>Score: <span style={{color:'#0ff'}}>{score.toLocaleString()}</span></div>
             <div style={{ color: '#ffaa00', fontSize: 18 }}>Best: {highScore.toLocaleString()}</div>
             <div style={{ color: '#888', fontSize: 16 }}>Level reached: {level}</div>
-            <button onClick={startGame} style={{
+            <button data-testid="start-btn" onClick={startGame} style={{
               marginTop: 16, padding: '12px 40px', fontSize: 18, fontWeight: 'bold',
               background: 'linear-gradient(135deg,#00ffff22,#ff00ff22)', border: '2px solid #ff00ff',
               color: '#ff00ff', borderRadius: 8, cursor: 'pointer', fontFamily: 'Courier New',
@@ -480,7 +490,7 @@
 
           {/* Grid */}
           <svg
-            width={gridSize} height={gridSize}
+            data-testid="board" width={gridSize} height={gridSize}
             style={{
               cursor: 'crosshair',
               borderRadius: 8,

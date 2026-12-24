@@ -12,7 +12,13 @@
     body { background: #040010; overflow: hidden; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -172,7 +178,7 @@
           S.lives--;
           saveHigh();
           setTimeout(() => {
-            if (S.lives <= 0) { S.phase = 'gameover'; }
+            if (S.lives <= 0) { S.phase = 'gameover'; localStorage.setItem('arcade.2026-05-29.best', String(S.highScore)); }
             else              { initLevel(); }
           }, 1900);
         };
@@ -223,7 +229,6 @@
           const t = e.touches ? e.touches[0] : e;
           const cx = t.clientX - rect.left, cy = t.clientY - rect.top;
 
-          if (S.phase === 'menu' || S.phase === 'gameover') { startGame(); return; }
           if (S.phase !== 'playing') return;
 
           const mc = S.mCtrl;
@@ -239,7 +244,21 @@
         canvas.addEventListener('touchstart', onTouch, { passive: false });
 
         // ── Render loop ───────────────────────────────────────────────────
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { menu: 'menu', gameover: 'over' }[S.phase] || 'playing'; },
+          get score() { return S.score; },
+          get canMove() { return S.phase === 'playing'; },
+          get me() { return { x: S.px, y: S.py }; },
+          get guards() { return S.guards.map(({ x, y, angle }) => ({ x, y, angle })); },
+          get pad() { return S.mCtrl; },
+        };
         const loop = (ts) => {
+          startBtn.hidden = S.phase !== 'menu' && S.phase !== 'gameover';
+          startBtn.textContent = S.phase === 'gameover' ? 'RETRY' : 'START';
           const dt = Math.min((ts - (S.lastT || ts)) / 1000, 0.05);
           S.lastT = ts;
           const t = ts / 1000;
@@ -485,7 +504,7 @@
 
           // Mobile D-pad (bottom center, shown during play)
           if (S.phase === 'playing') {
-            const bs = Math.min(W, H) * 0.085;
+            const bs = Math.max(44, Math.min(W, H) * 0.085); // big enough for a thumb
             const bx = W * 0.5, by = H - bs * 2.3;
             S.mCtrl = { bx, by, bs };
 
@@ -531,7 +550,7 @@
             ctx.globalAlpha = pl;
             ctx.fillStyle = '#00ffcc';
             ctx.font = `bold ${Math.min(W*0.03, 22)}px 'Courier New', monospace`;
-            ctx.fillText('▶  CLICK OR PRESS ENTER TO START', W/2, H/2 + tsz*2.25);
+            ctx.fillText('ENTER OR THE BUTTON STARTS', W/2, H/2 + tsz*2.25);
             ctx.globalAlpha = 1;
 
             if (S.highScore > 0) {
@@ -599,7 +618,7 @@
             ctx.globalAlpha = pl2;
             ctx.fillStyle = '#00ffcc';
             ctx.font = `bold ${Math.min(W*0.025, 19)}px 'Courier New', monospace`;
-            ctx.fillText('CLICK OR PRESS ENTER TO RETRY', W/2, H/2 + 105);
+            ctx.fillText('ENTER OR THE BUTTON STARTS AGAIN', W/2, H/2 + 105);
             ctx.globalAlpha = 1;
           }
 

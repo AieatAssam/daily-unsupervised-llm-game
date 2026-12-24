@@ -1,86 +1,33 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-27 Neon Word Hunt', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-27/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Drag through the points with the mouse, or with a real finger on a phone.
+const drag = async (page, mobile, points) => {
+  if (!mobile) {
+    await page.mouse.move(points[0].x, points[0].y);
+    await page.mouse.down();
+    for (const p of points.slice(1)) await page.mouse.move(p.x, p.y);
+    await page.mouse.up();
+    return;
+  }
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, p) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] });
+  await touch('touchStart', points[0]);
+  for (const p of points.slice(1)) await touch('touchMove', p);
+  await touch('touchEnd');
+  await cdp.detach();
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Start screen should be visible
-    const hasPlay = await page.getByText('PLAY').count();
-    expect(hasPlay).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click PLAY to start
-    await page.getByText('PLAY').click();
-    await page.waitForTimeout(1000);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id="root"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-
-    // Grid should be visible with letters
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toMatch(/\d+s/); // timer visible
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    await page.getByText('PLAY').click();
+defineGameSuite({
+  id: '2026-05-27',
+  // Skilled play: drag through a few of the hidden words.
+  play: async (page, { mobile }) => {
     await page.waitForTimeout(500);
-
-    // Rapid clicks on the game area
-    for (let i = 0; i < 10; i++) {
-      await page.click('body', { position: { x: 200 + i * 10, y: 300 } });
-      await page.waitForTimeout(50);
+    for (let i = 0; i < 4; i++) {
+      const word = await page.evaluate(() => window.__game.phase === 'playing' && window.__game.hidden[0]);
+      if (!word) break;
+      await drag(page, mobile, word);
+      await page.waitForTimeout(2000);
     }
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-
-    const content = await page.textContent('body');
-    expect(content).toBeTruthy();
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.getByText('PLAY').click();
-    await page.waitForTimeout(1000);
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') ||
-        k.includes('High') || k.includes('neon') || k.includes('word')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the clock runs out.
 });

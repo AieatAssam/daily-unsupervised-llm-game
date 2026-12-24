@@ -49,7 +49,8 @@
       0%   { transform: translateY(-100%); }
       100% { transform: translateY(100vh); }
     }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -239,7 +240,10 @@
         setScreen('gameover');
         setScore(s => {
           const hs = parseInt(localStorage.getItem('neonDiceHighScore') || '0');
-          if (s > hs) { localStorage.setItem('neonDiceHighScore', String(s)); setHighScore(s); }
+          const best = Math.max(s, hs);
+          localStorage.setItem('neonDiceHighScore', String(best));
+          localStorage.setItem('arcade.2026-05-22.best', String(best));
+          setHighScore(best);
           return s;
         });
       }
@@ -269,7 +273,7 @@
       }
 
       function handleRoll() {
-        if (rollsLeft <= 0 || screen !== 'playing') return;
+        if (rollsLeft <= 0 || turnResult || rolling.some(Boolean) || screen !== 'playing') return;
         doRoll(rollsLeft, locked, dice);
       }
 
@@ -282,7 +286,7 @@
       }
 
       function handleScore() {
-        if (!hasRolled || screen !== 'playing') return;
+        if (!hasRolled || turnResult || rolling.some(Boolean) || screen !== 'playing') return; // each hand scores once
         const result = scoreDice(dice);
         const multiplier = result.tier >= 2 ? combo + 1 : 1;
         const earned = result.pts * multiplier;
@@ -322,6 +326,10 @@
       const timerColor = timerPct > 0.5 ? '#00ff88' : timerPct > 0.25 ? '#ffaa00' : '#ff3333';
 
       /* ─── START SCREEN ── */
+      window.__game = {
+        phase: screen === 'start' ? 'menu' : screen === 'gameover' ? 'over' : 'playing', score: score,
+      };
+
       if (screen === 'start') return (
         <div style={{
           width: '100vw', height: '100vh',
@@ -346,7 +354,7 @@
                 padding: '4px 10px', fontSize: 11, color: '#ccc', letterSpacing: 1 }}>{t}</div>
             ))}
           </div>
-          <button onClick={startGame} style={{
+          <button data-testid="start-btn" onClick={startGame} style={{
             background: 'linear-gradient(135deg, #ff00ff, #8800ff)',
             border: 'none', borderRadius: 12, padding: '16px 48px',
             color: '#fff', fontSize: 20, fontWeight: 900, letterSpacing: 3,
@@ -376,7 +384,7 @@
           {score < highScore && (
             <div style={{ color: '#aaa', fontSize: 14 }}>Best: {highScore}</div>
           )}
-          <button onClick={startGame} style={{
+          <button data-testid="start-btn" onClick={startGame} style={{
             background: 'linear-gradient(135deg, #ff00ff, #8800ff)',
             border: 'none', borderRadius: 12, padding: '14px 40px',
             color: '#fff', fontSize: 18, fontWeight: 900, letterSpacing: 3,
@@ -528,7 +536,8 @@
 
             <button
               onClick={handleScore}
-              disabled={!hasRolled}
+              data-testid="score"
+              disabled={!hasRolled || !!turnResult || rolling.some(Boolean)}
               style={{
                 background: hasRolled
                   ? 'linear-gradient(135deg, #ff00ff, #8800ff)'
