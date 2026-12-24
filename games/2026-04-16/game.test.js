@@ -12,7 +12,7 @@ const holder = async (page, mobile) => {
 
 defineGameSuite({
   id: '2026-04-16',
-  // Skilled play: pull while a cyan orb is nearest, let go when a red one gets close.
+  // Skilled play: pull while a cyan orb is nearest, push while a red one is.
   play: async (page, { mobile }) => {
     const hold = await holder(page, mobile);
     const end = Date.now() + 16000;
@@ -21,7 +21,7 @@ defineGameSuite({
       const { phase, orbs } = await page.evaluate(() => window.__game);
       if (phase !== 'playing') break;
       const nearest = orbs.sort((a, b) => a.from - b.from)[0];
-      const want = !!nearest && (nearest.good || nearest.from > 220);
+      const want = !!nearest?.good;
       if (want !== on) { await hold(want); on = want; }
       await page.waitForTimeout(40);
     }

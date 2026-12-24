@@ -22,13 +22,19 @@ defineGameSuite({
       await page.waitForTimeout(60);
     }
   },
-  // Losing: drop everything, anywhere, until the jar overflows.
+  // Losing: pile each orb on the highest one of another size, so that nothing merges.
   lose: async page => {
     const end = Date.now() + 100000;
-    for (let i = 0; Date.now() < end; i++) {
-      const { phase, ready } = await page.evaluate(() => window.__game);
+    while (Date.now() < end) {
+      const { phase, ready, orb, orbs } = await page.evaluate(() => window.__game);
       if (phase !== 'playing') break;
-      if (ready) await dropAt(page, false, [0.1, 0.5, 0.9, 0.3, 0.7][i % 5]);
+      if (ready) {
+        const spots = [0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92].map(x => {
+          const under = orbs.filter(o => Math.abs(o.x - x) < o.r + 0.05).sort((a, b) => a.top - b.top)[0];
+          return { x, value: !under ? 0 : under.size === orb ? -1 : 1e4 - under.top };
+        });
+        await dropAt(page, false, spots.sort((a, b) => b.value - a.value)[0].x);
+      }
       await page.waitForTimeout(60);
     }
   },
