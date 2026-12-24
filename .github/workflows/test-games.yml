@@ -1,0 +1,97 @@
+name: Test Games
+
+# Play-tests the games a pull request touches. A change to the shared test
+# machinery re-tests the whole arcade. Read-only: never pushes, needs no secrets.
+on:
+  pull_request:
+    paths:
+      - 'games/**'
+      - 'games-registry.json'
+      - 'scripts/**'
+      - 'playwright.config.js'
+      - 'package*.json'
+      - '.github/workflows/test-games.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-games-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      games: ${{ steps.pick.outputs.games }}
+      all: ${{ steps.pick.outputs.all }}
+      shards: ${{ steps.pick.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node scripts/validate-registry.mjs
+      - name: Pick the games to test
+        id: pick
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=$(git diff --name-only "$BASE...HEAD")
+          games=$(echo "$files" | grep -E '^games/[0-9-]+/' | cut -d/ -f2 | sort -u \
+            | while read -r g; do if [ -d "games/$g" ]; then echo "$g"; fi; done)
+          if grep -qE '^(scripts/|playwright\.config\.js|package|games/all-games-playability|\.github/workflows/test-games\.yml)' <<< "$files"; then
+            all=true; n=12
+          else
+            all=false
+            count=$(echo "$games" | grep -c . || true)
+            n=$(( (count + 7) / 8 )); [ "$n" -gt 12 ] && n=12
+          fi
+          {
+            echo "all=$all"
+            echo "games=$(echo "$games" | paste -sd, -)"
+            echo "shards=$(seq 1 "$n" | jq -sc .)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Play-test
+        env:
+          ALL: ${{ needs.plan.outputs.all }}
+          IDS: ${{ needs.plan.outputs.games }}
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          if [ "$ALL" = true ]; then
+            npx playwright test --shard="$SHARD"
+          else
+            # shellcheck disable=SC2046
+            GAMES="$IDS" npx playwright test $(echo "$IDS" | tr ',' '\n' | sed 's|.*|games/&/|') \
+              games/all-games-playability.test.js --shard="$SHARD"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: playtest-${{ matrix.shard }}
+          path: |
+            playtest/
+            playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore

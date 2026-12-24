@@ -25,7 +25,7 @@ jobs:
   # commit on main after the final gate passes, so failed runs leave nothing behind.
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     outputs:
       shipped: ${{ steps.ship.outputs.shipped }}
 
@@ -97,6 +97,14 @@ jobs:
         continue-on-error: true
         run: scripts/gate.sh "${{ steps.date.outputs.date }}" 2>&1 | tee gate.log
 
+      - name: Remember the concept in case the critic rejects it
+        if: steps.date.outputs.skip != 'true'
+        env:
+          DATE: ${{ steps.date.outputs.date }}
+        run: |
+          jq -r --arg d "$DATE" '.[] | select(.id == $d) | "\(.name): \(.mechanic)"' \
+            games-registry.json > "$RUNNER_TEMP/concept.txt" || true
+
       - name: Critic — play it, judge it, fix it
         if: steps.date.outputs.skip != 'true' && hashFiles(format('games/{0}/index.html', steps.date.outputs.date)) != ''
         uses: anthropics/claude-code-action@v1
@@ -123,6 +131,55 @@ jobs:
               preview.png if the look changed, and set an honest registry rating.
             - Same file limits as the author: only games/${{ steps.date.outputs.date }}/
               and that game's entry in games-registry.json. Do not commit or push.
+
+      # The critic deletes a game it judges a duplicate, and the author can fail
+      # to produce one. Try once more from a clean slate before giving up.
+      - name: Check a game survived the critic
+        if: steps.date.outputs.skip != 'true'
+        id: survived
+        env:
+          DATE: ${{ steps.date.outputs.date }}
+        run: |
+          if [ -s "games/$DATE/index.html" ]; then
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rm -rf "games/$DATE" "playtest/$DATE"
+          git checkout -- games-registry.json
+          {
+            echo "rebuild=true"
+            echo "rejected=$(tr '\n' ' ' < "$RUNNER_TEMP/concept.txt")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Author — second attempt with a new concept
+        if: steps.survived.outputs.rebuild == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          claude_args: |
+            --model ${{ env.AUTHOR_MODEL }}
+            --dangerously-skip-permissions
+          prompt: |
+            Read AGENTS.md in full first; it is the spec. Reply in terse fragments —
+            nobody reads this output.
+
+            TASK: build the daily game for ${{ steps.date.outputs.date }} by following
+            "Building the daily game" in AGENTS.md, steps 1–6, in order.
+
+            Today's first attempt was thrown away, most likely as a duplicate of an
+            existing game. Do not rebuild it or a variation of it. It was:
+            "${{ steps.survived.outputs.rejected }}"
+
+            - Start with `node scripts/idea-brief.mjs --date ${{ steps.date.outputs.date }}`
+              and check every concept with `--similar` before writing any code.
+            - Server: http://localhost:8080. Playwright and agent-browser are installed.
+            - You may only create/modify games/${{ steps.date.outputs.date }}/{index.html,game.test.js,preview.png}
+              and append one entry to games-registry.json. Any other change fails the run.
+            - Done means: `npx playwright test games/${{ steps.date.outputs.date }}` and
+              `node scripts/validate-registry.mjs` both pass, and you have looked at the
+              frames in playtest/${{ steps.date.outputs.date }}/.
+            - Do not commit or push.
 
       - name: Gate (final)
         if: steps.date.outputs.skip != 'true'

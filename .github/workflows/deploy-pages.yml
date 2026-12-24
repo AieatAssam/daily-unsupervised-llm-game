@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # Called by daily-game and fix-and-polish after their bot merges —
+  # Called by daily-game and weekly-maintenance after their bot merges —
   # GITHUB_TOKEN pushes don't fire the push trigger (anti-recursion)
   workflow_call:
 
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
 
     steps:
       - name: Checkout main
@@ -40,4 +40,17 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      # The artifact is sometimes not listed yet when the deploy starts right
+      # after the upload ("No artifacts named github-pages were found").
+      # Don't re-upload: two artifacts with the same name is its own error.
+      - name: Wait for the artifact to be listed
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 45
+
+      - name: Deploy to GitHub Pages (retry)
+        id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
