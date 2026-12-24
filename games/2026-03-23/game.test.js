@@ -1,84 +1,63 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-23 Sky Surge', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-23/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+// Steer with the mouse, or with a finger that stays on the screen.
+const pointer = async (page, mobile) => {
+  if (!mobile) return (x, y) => page.mouse.move(x, y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async (x, y) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+    down = true;
+  };
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Title should be visible
-    await expect(page.locator('text=SKY SURGE')).toBeVisible();
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click to start
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id*="game"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Start game by clicking overlay
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    // Rapid clicks on the canvas area
-    for (let i = 0; i < 10; i++) {
-      await page.click('body', { position: { x: 50 + i * 20, y: 300 } });
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-03-23',
+  // Skilled play: land on the highest platform that this jump reaches.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page);
+    const steer = mobile && await pointer(page, true);
+    const end = Date.now() + 9000;
+    let held = null;
+    while (Date.now() < end) {
+      const { phase, ball, platforms } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const top = ball.vy < 0 ? ball.y - ball.vy ** 2 / 0.9 : ball.y;
+      const goal = platforms.filter(p => p.y > top + 25).sort((a, b) => a.y - b.y)[0];
+      const x = goal ? goal.x + goal.w / 2 : 200;
+      if (mobile) await steer(box.x + x / 400 * box.width, box.y + box.height * 0.8);
+      else {
+        const gap = x - ball.x - ball.vx * 4;
+        const key = gap > 12 ? 'ArrowRight' : gap < -12 ? 'ArrowLeft' : null;
+        if (key !== held) {
+          if (held) await page.keyboard.up(held);
+          if (key) await page.keyboard.down(key);
+          held = key;
+        }
+      }
+      await page.waitForTimeout(20);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Game canvas should be present at mobile size
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-
-    // Interaction to start (click works on all browsers)
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    // Page should still be responsive (not crashed)
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toBeTruthy();
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game by clicking the overlay
-    await page.click('body');
-    await page.waitForTimeout(2000);
-
-    // Check localStorage - key is set at game init
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('sky') || k.includes('Sky')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+    if (held) await page.keyboard.up(held);
+  },
+  // Losing: steer round every platform on the way down.
+  lose: async page => {
+    const end = Date.now() + 80000;
+    let held = null;
+    while (Date.now() < end) {
+      const { phase, ball, platforms } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const under = platforms.filter(p => p.y > ball.y).sort((a, b) => a.y - b.y)[0];
+      let key = null;
+      if (under && ball.x > under.x - 25 && ball.x < under.x + under.w + 25) key = ball.x < under.x + under.w / 2 ? 'ArrowLeft' : 'ArrowRight';
+      if (key !== held) {
+        if (held) await page.keyboard.up(held);
+        if (key) await page.keyboard.down(key);
+        held = key;
+      }
+      await page.waitForTimeout(20);
+    }
+    if (held) await page.keyboard.up(held);
+  },
 });

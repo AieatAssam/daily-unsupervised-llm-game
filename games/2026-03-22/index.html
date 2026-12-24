@@ -27,7 +27,8 @@
       66%{transform:translate(-20px,25px) scale(0.97)}
       100%{transform:translate(0,0) scale(1)}
     }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -346,7 +347,8 @@
       useEffect(() => {
         const h = (e) => {
           if (screen === 'title' || screen === 'gameover') {
-            if (e.key === 'Enter' || e.key === ' ') beginGame();
+            // Enter submits a guess, so it must not skip the result when the clock runs out first.
+            if (!e.repeat && (e.key === ' ' || (e.key === 'Enter' && screen === 'title'))) { e.preventDefault(); beginGame(); }
             return;
           }
           if (screen === 'playing') {
@@ -362,6 +364,23 @@
       // Cleanup round msg timer on unmount
       useEffect(() => () => clearTimeout(roundMsgTimer.current), []);
 
+      useEffect(() => {
+        if (screen === 'gameover') localStorage.setItem('arcade.2026-03-22.best', String(Math.max(score, Number(localStorage.getItem(LS_KEY)) || 0)));
+      }, [screen, score]);
+
+      window.__game = {
+        get phase() { return { title: 'menu', gameover: 'over' }[screen] || 'playing'; },
+        get score() { return score; },
+        get pegs() { return codeLen; },
+        get colours() { return numColors; },
+        get guesses() { return guesses.map(g => ({ code: g.colors.map(id => COLORS.findIndex(c => c.id === id)), ...g.feedback })); },
+        get waiting() { return !!roundMsg; },
+      };
+
+      const startBtnStyle = {
+        padding:'12px 34px', borderRadius:12, border:'2px solid #00e5ff', background:'rgba(0,229,255,0.12)',
+        color:'#00e5ff', fontSize:16, fontWeight:'bold', letterSpacing:2, cursor:'pointer', fontFamily:'inherit',
+      };
       const timerPct = timeLeft / INIT_TIME;
       const timerColor = timerPct > 0.5 ? '#39ff14' : timerPct > 0.25 ? '#ffe600' : '#ff2d78';
       const selC = selColor ? colorOf(selColor) : null;
@@ -390,8 +409,7 @@
           <div id="game-title" style={{
             width:'100vw', height:'100vh', background:'#070014', display:'flex',
             alignItems:'center', justifyContent:'center', position:'relative', overflow:'hidden',
-            cursor:'pointer',
-          }} onClick={beginGame}>
+          }}>
             <Orbs/>
             <Particles list={particles}/>
             <div style={{textAlign:'center', zIndex:1, padding:'0 24px', animation:'fadeIn 0.5s ease'}}>
@@ -433,9 +451,7 @@
                 ))}
               </div>
 
-              <div style={{color:'rgba(255,255,255,0.55)', fontSize:15, animation:'pulse 1.5s infinite'}}>
-                Click anywhere or press Enter
-              </div>
+              <button data-testid="start-btn" onClick={beginGame} style={startBtnStyle}>START (Enter)</button>
               {highScore > 0 && (
                 <div style={{marginTop:12, color:'#ffd700', fontSize:13}}>
                   🏆 Best: {highScore.toLocaleString()}
@@ -452,8 +468,7 @@
           <div id="game-gameover" style={{
             width:'100vw', height:'100vh', background:'#070014', display:'flex',
             alignItems:'center', justifyContent:'center', position:'relative', overflow:'hidden',
-            cursor:'pointer',
-          }} onClick={beginGame}>
+          }}>
             <Orbs/>
             <Particles list={particles}/>
             <div style={{textAlign:'center', zIndex:1, animation:'fadeIn 0.4s ease', padding:'0 24px'}}>
@@ -492,9 +507,7 @@
                   🏆 New High Score!
                 </div>
               )}
-              <div style={{color:'rgba(255,255,255,0.45)', animation:'pulse 1.5s infinite', fontSize:14}}>
-                Click to play again
-              </div>
+              <button data-testid="start-btn" onClick={beginGame} style={startBtnStyle}>PLAY AGAIN (Space)</button>
             </div>
           </div>
         );
@@ -625,7 +638,7 @@
                         const cId = isActive ? curGuess[si] : (g ? g.colors[si] : null);
                         const c = cId ? colorOf(cId) : null;
                         return (
-                          <div key={si} onClick={() => isActive && placeColor(si)} style={{
+                          <div key={si} data-testid={isActive ? `slot-${si}` : undefined} onClick={() => isActive && placeColor(si)} style={{
                             width:36, height:36, borderRadius:'50%', flexShrink:0,
                             border:`2px solid ${c ? c.hex : isActive ? 'rgba(180,180,255,0.2)' : 'rgba(255,255,255,0.07)'}`,
                             background: c
@@ -662,7 +675,7 @@
             {/* Color palette */}
             <div style={{display:'flex', gap:8, justifyContent:'center', flexWrap:'wrap', paddingTop:4}}>
               {COLORS.slice(0, numColors).map((c,i) => (
-                <div key={c.id} onClick={() => { setSelColor(c.id); sfx.place(); }} style={{
+                <div key={c.id} data-testid={`colour-${i}`} onClick={() => { setSelColor(c.id); sfx.place(); }} style={{
                   width:40, height:40, borderRadius:'50%', flexShrink:0, cursor:'pointer',
                   background:`radial-gradient(circle at 32% 32%, ${c.hex}ee, ${c.hex}66)`,
                   border:`3px solid ${selColor===c.id ? '#ffffff' : c.hex}`,
@@ -684,8 +697,8 @@
             </div>
 
             {/* Submit button */}
-            <button onClick={submitGuess} disabled={!!roundMsg} style={{
-              width:'100%', padding:'10px 20px', borderRadius:12,
+            <button data-testid="submit" onClick={submitGuess} disabled={!!roundMsg} style={{
+              width:'100%', padding:'14px 20px', borderRadius:12,
               border:'2px solid rgba(0,229,255,0.55)',
               background:'linear-gradient(135deg, rgba(0,80,180,0.25), rgba(0,200,255,0.1))',
               color:'#00e5ff', fontSize:13, fontWeight:'bold', letterSpacing:3,

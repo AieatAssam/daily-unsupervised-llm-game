@@ -12,7 +12,8 @@
     body { background: #0a0015; overflow: hidden; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -50,6 +51,7 @@
     const PLAT_H = 10;
     const JUMP_VY = -14;
     const GRAVITY = 0.45;
+    const FIRST_JUMP = 230 - (H - 90); // points start above the first jump
     const PLAT_SPACING = 80; // vertical gap between platforms
     const PLAT_COUNT = 10;
 
@@ -84,7 +86,7 @@
       const plats = [];
       for (let i = 0; i < PLAT_COUNT; i++) {
         const y = H - 60 - i * PLAT_SPACING;
-        plats.push(makePlatform(y, i, 0));
+        plats.push({ ...makePlatform(y, i, 0), ...(i < 3 && { hasGem: false }) });
       }
       // ensure bottom platform is safe/wide under player start
       plats[0] = { ...plats[0], x: W / 2 - 50, w: 100, type: 'normal', y: H - 60 };
@@ -118,7 +120,8 @@
           combo: 0,
           comboTimer: 0,
           platIndex: PLAT_COUNT,
-          maxHeight: 0,
+          maxHeight: FIRST_JUMP,
+          gemPoints: 0,
           gameState: 'playing',
           bgHue: 270,
           stars: Array.from({ length: 60 }, () => ({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.5 + 0.5, speed: Math.random() * 0.3 + 0.1 })),
@@ -140,6 +143,14 @@
       };
 
       // Main game loop
+      // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+      let stepAt = performance.now();
+      const stepsDue = () => {
+        const now = performance.now();
+        const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+        stepAt = n === 5 ? now : stepAt + n / 0.06;
+        return n;
+      };
       const gameLoop = useCallback(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -150,6 +161,7 @@
           return;
         }
 
+        for (let n = stepsDue(); n > 0 && s.gameState !== 'over'; n--) {
         const keys = keysRef.current;
         const touchX = touchRef.current.x;
 
@@ -159,9 +171,8 @@
         if (keys.left) accel -= SPEED;
         if (keys.right) accel += SPEED;
         if (touchX !== null) {
-          // touch: tilt toward touch position
-          if (touchX < s.ball.x - 10) accel -= SPEED;
-          else if (touchX > s.ball.x + 10) accel += SPEED;
+          // touch: ease toward the finger, without swinging past it
+          accel = Math.max(-SPEED, Math.min(SPEED, (touchX - s.ball.x - s.ball.vx * 4) * 0.2));
         }
         s.ball.vx = s.ball.vx * 0.85 + accel * 0.4;
         s.ball.vy += GRAVITY;
@@ -182,7 +193,7 @@
         const height = -s.ball.y;
         if (height > s.maxHeight) {
           s.maxHeight = height;
-          s.score = Math.floor((height + 500) / 10);
+          s.score = Math.floor((height - FIRST_JUMP) / 10) + s.gemPoints;
         }
 
         // ── Platform collisions (only when falling) ──
@@ -243,6 +254,7 @@
             const dx = s.ball.x - gx, dy = s.ball.y - gy;
             if (Math.sqrt(dx*dx + dy*dy) < BALL_R + 8) {
               p.gemCollected = true;
+              s.gemPoints += 50 * Math.max(1, s.combo);
               s.score += 50 * Math.max(1, s.combo);
               playGem(audioRef.current);
               spawnParticles(s, gx, gy, '#ffff00', 10);
@@ -285,6 +297,7 @@
             s.gameState = 'over';
             const hs = Math.max(s.score, s.highScore);
             localStorage.setItem('skySurge_highScore', hs);
+            localStorage.setItem('arcade.2026-03-23.best', String(hs));
             setDisplay({ score: s.score, highScore: hs, lives: 0, combo: 0, state: 'over' });
           } else {
             // respawn ball on a visible platform
@@ -305,7 +318,9 @@
           localStorage.setItem('skySurge_highScore', s.highScore);
         }
 
-        // ── Update display state (throttled) ──
+        }
+
+        // ── Update display state ──
         setDisplay({ score: s.score, highScore: s.highScore, lives: s.lives, combo: s.combo, state: s.gameState });
 
         // ───── DRAW ─────
@@ -467,7 +482,7 @@
           const down = e.type === 'keydown';
           if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keysRef.current.left = down;
           if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keysRef.current.right = down;
-          if (down && (e.key === 'Enter' || e.key === ' ') && !stateRef.current) {
+          if (down && (e.key === 'Enter' || e.key === ' ') && !e.repeat && stateRef.current?.gameState !== 'playing') {
             startGame();
           }
         };
@@ -475,50 +490,46 @@
         window.addEventListener('keyup', onKey);
 
         // Touch handlers
-        const onTouchStart = (e) => {
-          e.preventDefault();
-          if (!stateRef.current || stateRef.current.gameState !== 'playing') { startGame(); return; }
-          touchRef.current.x = e.touches[0].clientX * (W / canvas.clientWidth);
-        };
         const onTouchMove = (e) => {
           e.preventDefault();
-          touchRef.current.x = e.touches[0].clientX * (W / canvas.clientWidth);
+          const rect = canvas.getBoundingClientRect();
+          touchRef.current.x = (e.touches[0].clientX - rect.left) * (W / rect.width);
         };
         const onTouchEnd = (e) => { e.preventDefault(); touchRef.current.x = null; };
 
-        canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+        canvas.addEventListener('touchstart', onTouchMove, { passive: false });
         canvas.addEventListener('touchmove', onTouchMove, { passive: false });
         canvas.addEventListener('touchend', onTouchEnd, { passive: false });
 
-        const onClick = () => {
-          if (!audioRef.current) audioRef.current = createAudio();
-          if (audioRef.current && audioRef.current.state === 'suspended') audioRef.current.resume();
-          if (!stateRef.current || stateRef.current.gameState === 'over') startGame();
-        };
-        canvas.addEventListener('click', onClick);
 
         animRef.current = requestAnimationFrame(gameLoop);
         return () => {
           cancelAnimationFrame(animRef.current);
           window.removeEventListener('keydown', onKey);
           window.removeEventListener('keyup', onKey);
-          canvas.removeEventListener('touchstart', onTouchStart);
+          canvas.removeEventListener('touchstart', onTouchMove);
           canvas.removeEventListener('touchmove', onTouchMove);
           canvas.removeEventListener('touchend', onTouchEnd);
-          canvas.removeEventListener('click', onClick);
         };
       }, [gameLoop, startGame]);
 
       // Overlay rendering (start/over screens drawn on canvas by effect, but use React overlay for simplicity)
+      window.__game = {
+        get phase() { return stateRef.current ? (stateRef.current.gameState === 'over' ? 'over' : 'playing') : 'menu'; },
+        get score() { return stateRef.current?.score || 0; },
+        get ball() { return stateRef.current && { ...stateRef.current.ball }; },
+        get platforms() { return stateRef.current?.platforms.filter(p => p.crumbleTimer < 10).map(p => ({ x: p.x, y: p.y, w: p.w })) || []; },
+      };
+
       return (
         <div style={{ position: 'relative', width: W, height: H }}>
           <canvas ref={canvasRef} style={{ display: 'block', maxWidth: '100vw', maxHeight: '100vh' }} />
 
           {display.state === 'start' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
               alignItems: 'center', justifyContent: 'center', gap: 16,
-              background: 'rgba(0,0,20,0.82)', color: '#fff', cursor: 'pointer'
+              background: 'rgba(0,0,20,0.82)', color: '#fff'
             }}>
               <div style={{ fontSize: 42, fontWeight: 'bold', color: '#00f5ff', textShadow: '0 0 20px #00f5ff', fontFamily: 'Courier New' }}>SKY SURGE</div>
               <div style={{ fontSize: 14, color: '#aaa', textAlign: 'center', maxWidth: 280, fontFamily: 'Courier New', lineHeight: 1.6 }}>
@@ -531,7 +542,7 @@
               {display.highScore > 0 && (
                 <div style={{ fontSize: 14, color: '#ff00e5', fontFamily: 'Courier New' }}>BEST: {display.highScore}</div>
               )}
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 background: 'linear-gradient(135deg,#00f5ff,#7b2fff)',
                 border: 'none', borderRadius: 8, padding: '12px 32px',
                 color: '#fff', fontSize: 18, fontWeight: 'bold',
@@ -542,10 +553,10 @@
           )}
 
           {display.state === 'over' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
               alignItems: 'center', justifyContent: 'center', gap: 14,
-              background: 'rgba(0,0,20,0.88)', color: '#fff', cursor: 'pointer'
+              background: 'rgba(0,0,20,0.88)', color: '#fff'
             }}>
               <div style={{ fontSize: 36, fontWeight: 'bold', color: '#ff00e5', textShadow: '0 0 20px #ff00e5', fontFamily: 'Courier New' }}>CRASHED!</div>
               <div style={{ fontSize: 28, color: '#00f5ff', fontFamily: 'Courier New', textShadow: '0 0 12px #00f5ff' }}>
@@ -555,7 +566,7 @@
                 <div style={{ fontSize: 14, color: '#aaff00', fontFamily: 'Courier New', textShadow: '0 0 8px #aaff00' }}>★ NEW BEST! ★</div>
               )}
               <div style={{ fontSize: 13, color: '#aaa', fontFamily: 'Courier New' }}>BEST: {display.highScore}</div>
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 background: 'linear-gradient(135deg,#ff00e5,#7b2fff)',
                 border: 'none', borderRadius: 8, padding: '12px 32px',
                 color: '#fff', fontSize: 18, fontWeight: 'bold',
