@@ -492,11 +492,12 @@ function App() {
     const cur = uiRef.current;
     const newHigh = Math.max(cur.score, cur.highScore);
     localStorage.setItem(HIGH_SCORE_KEY, String(newHigh));
+    localStorage.setItem('arcade.2026-11-05.best', String(newHigh));
     audio.gameover();
     setUi(prev => ({ ...prev, phase: 'over', highScore: newHigh }));
   }, [audio]);
 
-  const loseBall = useCallback(() => {
+  const loseBall = useCallback((reason) => {
     const g = gameRef.current;
     g.flashColor = '#ff4f4f';
     g.flashUntil = performance.now() + 260;
@@ -505,14 +506,15 @@ function App() {
     g.ball.x = g.startBall.x; g.ball.y = g.startBall.y;
     g.ball.vx = 0; g.ball.vy = 0;
     g.dragging = false;
-    showBanner('LOST BALL!');
+    showBanner(reason || 'LOST BALL!');
+    const spend = strokes => (reason ? 0 : strokes + 1);
     setUi(prev => {
       const lives = prev.lives - 1;
       if (lives <= 0) {
         setTimeout(() => endGame(), 0);
-        return { ...prev, lives: 0, combo: 0, strokes: prev.strokes + 1 };
+        return { ...prev, lives: 0, combo: 0, strokes: spend(prev.strokes) };
       }
-      return { ...prev, lives, combo: 0, strokes: prev.strokes + 1 };
+      return { ...prev, lives, combo: 0, strokes: spend(prev.strokes) };
     });
   }, [audio, spawnParticles, showBanner, endGame]);
 
@@ -673,6 +675,16 @@ function App() {
       const w = g.dims.w, h = g.dims.h;
       const now = performance.now();
 
+      if (wrapRef.current) {
+        const r = wrapRef.current.getBoundingClientRect();
+        window.__game = {
+          phase: cur.phase === 'idle' ? 'menu' : cur.phase === 'over' ? 'over' : 'playing', score: cur.score,
+          ready: cur.phase === 'playing' && Math.hypot(g.ball.vx, g.ball.vy) <= STOP_EPS,
+          ball: { x: g.ball.x, y: g.ball.y }, hole: { x: g.hole.x, y: g.hole.y }, strokes: cur.strokes,
+          stage: { x: r.left + r.width / 2, y: r.top + r.height / 2 },
+        };
+      }
+
       if (cur.phase === 'playing') {
         const b = g.ball;
         const speed = Math.hypot(b.vx, b.vy);
@@ -686,7 +698,11 @@ function App() {
             if (g.trail.length > 10) g.trail.shift();
           }
 
-          if (Math.hypot(b.vx, b.vy) < STOP_EPS) { b.vx = 0; b.vy = 0; }
+          if (Math.hypot(b.vx, b.vy) < STOP_EPS) {
+            b.vx = 0; b.vy = 0;
+            // Early holes have no voids, so without a limit a bad player never loses.
+            if (cur.strokes >= cur.par + 4) setTimeout(() => loseBall('TOO MANY PUTTS!'), 0);
+          }
 
           if (b.x - BALL_R < 0) { b.x = BALL_R; b.vx = -b.vx * REST; }
           if (b.x + BALL_R > w) { b.x = w - BALL_R; b.vx = -b.vx * REST; }
@@ -898,7 +914,7 @@ function App() {
         <div className="hud-item">Balls<span className="hud-value lives-val" data-testid="lives">{ui.lives}</span></div>
         <div className="hud-item">Hole<span className="hud-value level-val" data-testid="level">{ui.level}</span></div>
       </div>
-      <div className="stat-line" data-testid="par-strokes">{ui.phase === 'playing' || ui.phase === 'sunk' ? `Par ${ui.par} · Stroke ${ui.strokes}` : ' '}</div>
+      <div className="stat-line" data-testid="par-strokes">{ui.phase === 'playing' || ui.phase === 'sunk' ? `Par ${ui.par} · Stroke ${ui.strokes} of ${ui.par + 4}` : ' '}</div>
 
       <div className="field-wrap" data-testid="play-field">
         <div

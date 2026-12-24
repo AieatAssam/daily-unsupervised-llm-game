@@ -1,144 +1,34 @@
-import { test, expect } from '@playwright/test';
-import {
-  assertInputResponds,
-  assertResponsiveAfterBurst,
-  assertMobilePlayable,
-  assertPerformanceTuned,
-} from '../../scripts/playability-harness.js';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-10-13 Gate Drift', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-10-13/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
-
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const field = page.locator('[data-testid="play-field"]');
-    await expect(field).toBeVisible();
-    const box = await field.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(50);
-    expect(box.height).toBeGreaterThan(100);
-    await expect(page.locator('[data-testid="start-btn"]')).toBeVisible();
-    await expect(page.locator('[data-testid="canvas"]')).toBeVisible();
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    await expect(page.locator('[data-testid="combo"]')).toBeVisible();
-    await expect(page.locator('[data-testid="lives"]')).toBeVisible();
-    await expect(page.locator('[data-testid="level"]')).toBeVisible();
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-    await expect(page.locator('[data-testid="steer-left"]')).toBeVisible();
-    await expect(page.locator('[data-testid="steer-right"]')).toBeVisible();
-  });
-
-  test('controls produce observable game-state change', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(400);
-
-    await page.keyboard.down('ArrowLeft');
-    await page.waitForTimeout(500);
-    await page.keyboard.up('ArrowLeft');
-    await page.waitForTimeout(200);
-    await page.keyboard.down('ArrowRight');
-    await page.waitForTimeout(500);
-    await page.keyboard.up('ArrowRight');
-
-    await assertInputResponds(page, { controls: 'arrows wasd', target: '[data-testid="play-field"]' });
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input and stays responsive', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(400);
-
-    for (let i = 0; i < 25; i++) {
-      await page.keyboard.press(i % 2 === 0 ? 'ArrowLeft' : 'ArrowRight').catch(() => {});
+defineGameSuite({
+  id: '2026-10-13',
+  // Skilled play: tilt towards the middle of the next gap, allowing for drift.
+  play: async page => {
+    const end = Date.now() + 12000;
+    let held = 0;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const off = g.goal - (g.ball.x + g.ball.vx * 0.35);
+      const want = Math.abs(off) < 12 ? 0 : Math.sign(off);
+      if (want !== held) {
+        if (held) await page.mouse.up();
+        if (want) {
+          await page.mouse.move(g.field.x + g.field.w * (want < 0 ? 0.25 : 0.75), g.field.y + g.field.h * 0.4);
+          await page.mouse.down();
+        }
+        held = want;
+      }
       await page.waitForTimeout(20);
     }
-
-    await assertResponsiveAfterBurst(page, { controls: 'arrows', target: '[data-testid="play-field"]' });
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game is mobile playable at 375px', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-10-13/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await assertMobilePlayable(page, {
-      controls: 'tap',
-      buttonSelector: '[data-testid="start-btn"]',
-    });
-
-    await page.waitForTimeout(400);
-
-    const field = page.locator('[data-testid="play-field"]');
-    await expect(field).toBeVisible();
-
-    const steerLeft = page.locator('[data-testid="steer-left"]');
-    const steerBox = await steerLeft.boundingBox();
-    expect(steerBox).not.toBeNull();
-    expect(Math.min(steerBox.width, steerBox.height)).toBeGreaterThanOrEqual(40);
-
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.evaluate(() => {
-      localStorage.setItem('gateDriftHighScore', '0');
-    });
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(400);
-
-    for (let i = 0; i < 8; i++) {
-      await page.keyboard.down(i % 2 === 0 ? 'ArrowLeft' : 'ArrowRight');
-      await page.waitForTimeout(600);
-      await page.keyboard.up(i % 2 === 0 ? 'ArrowLeft' : 'ArrowRight');
-      await page.waitForTimeout(200);
-    }
-    await page.waitForTimeout(500);
-
-    const val = await page.evaluate(() => localStorage.getItem('gateDriftHighScore'));
-    expect(val).not.toBeNull();
-    expect(parseInt(val, 10)).toBeGreaterThanOrEqual(0);
-  });
-
-  test('game is performance tuned during play', async ({ page }) => {
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(1000);
-
-    for (let i = 0; i < 6; i++) {
-      await page.keyboard.down(i % 2 === 0 ? 'ArrowLeft' : 'ArrowRight');
-      await page.waitForTimeout(200);
-      await page.keyboard.up(i % 2 === 0 ? 'ArrowLeft' : 'ArrowRight');
-      await page.waitForTimeout(100);
-    }
-
-    await assertPerformanceTuned(page, { minFps: 30 });
-  });
+    if (held) await page.mouse.up();
+  },
+  // Losing: lean on the left wall, away from most of the gaps.
+  lose: async page => {
+    const { field } = await page.evaluate(() => window.__game);
+    await page.mouse.move(field.x + field.w * 0.25, field.y + field.h * 0.4);
+    await page.mouse.down();
+    await page.waitForFunction(() => window.__game.phase === 'over', null, { timeout: 80000 });
+    await page.mouse.up();
+  },
 });

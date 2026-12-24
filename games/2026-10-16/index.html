@@ -205,6 +205,7 @@ const START_SHIELDS = 3;
 const BOLT_SPEED = 420;
 const BOLT_LIFETIME_MS = 3400;
 const MAX_BOLTS = 4;
+const HIT_WINDOW_MS = 12000;
 const AIM_MIN = -75;
 const AIM_MAX = 75;
 const GOOD_HUE = 188;
@@ -323,7 +324,7 @@ function App() {
 
   const gameRef = useRef({
     bolts: [], orbs: [], particles: [], aiming: false, aimDeg: 0,
-    launcher: { x: 160, y: 380 }, lastBounceSound: 0, bannerClearAt: 0, flashDecay: 0,
+    launcher: { x: 160, y: 380 }, lastHit: 0, lastBounceSound: 0, bannerClearAt: 0, flashDecay: 0,
   });
 
   const spawnParticles = useCallback((cx, cy, color, count, spread) => {
@@ -350,6 +351,7 @@ function App() {
     g.particles = [];
     g.aiming = false;
     g.aimDeg = 0;
+    g.lastHit = performance.now();
     g.orbs = reconfigureOrbs([], 1, dims.w, dims.h, g.launcher);
     setUi(prev => ({
       ...prev, phase: 'playing', score: 0, combo: 0, shields: START_SHIELDS,
@@ -360,7 +362,7 @@ function App() {
   const endGame = useCallback(() => {
     const cur = uiRef.current;
     const newHigh = Math.max(cur.score, cur.highScore);
-    localStorage.setItem(HIGH_SCORE_KEY, String(newHigh));
+    localStorage.setItem(HIGH_SCORE_KEY, String(newHigh)); localStorage.setItem('arcade.2026-10-16.best', String(newHigh));
     audio.gameover();
     setUi(prev => ({ ...prev, phase: 'over', highScore: newHigh }));
   }, [audio]);
@@ -554,6 +556,7 @@ function App() {
             if (d < orb.r + 6) {
               consumed = true;
               if (orb.type === 'good') {
+                g.lastHit = t;
                 resolveGoodHit(orb);
                 const nl = Math.max(1, cur.level);
                 g.orbs[j] = spawnOrb('good', nl, w, h, g.launcher);
@@ -586,7 +589,23 @@ function App() {
         }
       }
 
-      if (aimRef.current) aimRef.current.textContent = 'AIM ' + Math.round(g.aimDeg) + '°';
+      // Early levels have no hazards, so going too long without a hit has to cost
+      // something or a run never ends.
+      const hitLeft = Math.max(0, HIT_WINDOW_MS - (t - g.lastHit));
+      if (cur.phase === 'playing' && cur.shields > 0 && hitLeft === 0) {
+        g.lastHit = t;
+        resolveHazardHit({ x: g.launcher.x, y: g.launcher.y, r: 16 });
+      }
+      if (aimRef.current) aimRef.current.textContent = 'AIM ' + Math.round(g.aimDeg) + '° · HIT WITHIN ' + Math.ceil(hitLeft / 1000) + 's';
+      if (wrapRef.current) {
+        const r = wrapRef.current.getBoundingClientRect();
+        const at = o => ({ x: o.x + r.left, y: o.y + r.top, vx: o.vx, vy: o.vy });
+        window.__game = {
+          phase: cur.phase === 'idle' ? 'menu' : cur.phase, score: cur.score,
+          launcher: at(g.launcher), bolts: g.bolts.length,
+          targets: g.orbs.filter(o => o.type === 'good').map(at),
+        };
+      }
 
       if (g.flashDecay > 0) {
         g.flashDecay = Math.max(0, g.flashDecay - dt * 2.2);
