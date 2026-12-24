@@ -1,97 +1,44 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-06-13 Phantom Drift', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-06-13/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+// Steer with the mouse, or with a finger that stays on the screen.
+const pointer = async (page, mobile) => {
+  if (!mobile) return (x, y) => page.mouse.move(x, y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async (x, y) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+    down = true;
+  };
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    expect(gameContent).toContain('PHANTOM DRIFT');
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
+const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-  test('game responds to user input', async ({ page }) => {
-    // Start the game
-    await page.click('button:has-text("START")');
-    await page.waitForTimeout(500);
-
-    // Move the mouse over the canvas
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    await page.click('button:has-text("START")');
-    await page.waitForTimeout(300);
-
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    for (let i = 0; i < 10; i++) {
-      await page.mouse.move(
-        box.x + Math.random() * box.width,
-        box.y + Math.random() * box.height
-      );
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-06-13',
+  // Skilled play: drift to the nearest crystal that has no void beside it.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page);
+    const steer = await pointer(page, mobile);
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const { phase, orb, gems, voids } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const gem = gems.filter(g => voids.every(v => gap(g, v) > 60)).sort((a, b) => gap(a, orb) - gap(b, orb))[0];
+      if (gem) await steer(box.x + gem.x, box.y + gem.y);
+      await page.waitForTimeout(60);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('button:has-text("START")');
-    await page.waitForTimeout(500);
-
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.4);
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('button:has-text("START")');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('High')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing: chase the red void.
+  lose: async page => {
+    const box = await canvasBox(page);
+    const end = Date.now() + 60000;
+    while (Date.now() < end) {
+      const { phase, voids } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      await page.mouse.move(box.x + voids[0].x, box.y + voids[0].y);
+      await page.waitForTimeout(60);
+    }
+  },
 });

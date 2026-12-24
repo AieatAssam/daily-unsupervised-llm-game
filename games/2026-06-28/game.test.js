@@ -1,102 +1,49 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-06-28 Drone Protocol', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-06-28/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const moves = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+const keys = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    expect(gameContent).toContain('DRONE PROTOCOL');
-
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('text=START');
-    await page.waitForTimeout(300);
-
-    // Start overlay should be gone once playing begins
-    await expect(page.locator('.overlay')).toHaveCount(0);
-
-    // Queue a couple of moves and run the program
-    await page.click('.dpad-btn.right');
-    await page.click('.dpad-btn.down');
-    await page.waitForTimeout(100);
-
-    const queuedChips = await page.locator('.chip').count();
-    expect(queuedChips).toBeGreaterThan(0);
-
-    await page.click('.dpad-btn.run');
-    await page.waitForTimeout(800);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    await page.click('text=START');
-    await page.waitForTimeout(200);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    const dirs = ['.dpad-btn.up', '.dpad-btn.right', '.dpad-btn.down', '.dpad-btn.left'];
-    for (let i = 0; i < 10; i++) {
-      await page.click(dirs[i % dirs.length]);
-      await page.waitForTimeout(50);
+// The shortest safe route, as a list of directions.
+const route = ({ size, start, goal, hazards }) => {
+  const seen = new Set([`${start.x},${start.y}`, ...hazards]);
+  const queue = [{ ...start, path: [] }];
+  for (const at of queue) {
+    if (at.x === goal.x && at.y === goal.y) return at.path;
+    for (const [name, [dx, dy]] of Object.entries(moves)) {
+      const x = at.x + dx, y = at.y + dy;
+      if (x < 0 || y < 0 || x >= size || y >= size || seen.has(`${x},${y}`)) continue;
+      seen.add(`${x},${y}`);
+      queue.push({ x, y, path: [...at.path, name] });
     }
+  }
+  return [];
+};
+const ready = page => page.waitForFunction(() => window.__game.ready || window.__game.phase === 'over', null, { timeout: 15000 });
 
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    await page.goto('/games/2026-06-28/index.html');
-    await page.waitForLoadState('networkidle');
-
-    await page.tap('text=START');
-    await page.waitForTimeout(300);
-    await page.tap('.dpad-btn.right');
-    await page.waitForTimeout(200);
-    await page.tap('.dpad-btn.run');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('text=START');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k => {
-        const lower = k.toLowerCase();
-        return lower.includes('highscore') || lower.includes('score') || lower.includes('best');
-      });
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-06-28',
+  // Skilled play: program the shortest route, twice.
+  play: async (page, { mobile }) => {
+    for (let round = 0; round < 2; round++) {
+      await ready(page);
+      const { board, level } = await page.evaluate(() => window.__game);
+      const path = route(board);
+      for (const [i, move] of path.entries()) {
+        await (mobile ? page.locator(`.dpad-btn.${move}`).tap() : page.keyboard.press(keys[move]));
+        await page.waitForFunction(n => window.__game.queued === n, i + 1, { timeout: 5000 });
+      }
+      await (mobile ? page.locator('.dpad-btn.run').tap() : page.keyboard.press('Enter'));
+      await page.waitForFunction(l => window.__game.level > l, level, { timeout: 15000 });
+    }
+  },
+  // Losing: run a program that is one step long, three times.
+  lose: async page => {
+    for (let i = 0; i < 3; i++) {
+      await ready(page);
+      await page.keyboard.press('ArrowUp');
+      await page.waitForFunction(() => window.__game.queued === 1, null, { timeout: 5000 });
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !window.__game.ready, null, { timeout: 5000 });
+    }
+  },
 });

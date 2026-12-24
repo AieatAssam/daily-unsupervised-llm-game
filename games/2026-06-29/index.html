@@ -22,6 +22,7 @@
     letter-spacing: 1px;
     text-transform: uppercase;
   }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -260,10 +261,6 @@ function CrestDiver() {
     };
   }, [gameState, startGame, setDiving]);
 
-  const handleDown = useCallback(() => {
-    if (gameState !== 'playing') startGame();
-    else setDiving(true);
-  }, [gameState, startGame, setDiving]);
 
   const handleUp = useCallback(() => setDiving(false), [setDiving]);
 
@@ -299,6 +296,7 @@ function CrestDiver() {
           setHighScore((hs) => {
             const newHs = Math.max(hs, sc);
             localStorage.setItem('crestDiverHighScore', String(newHs));
+            localStorage.setItem('arcade.2026-06-29.best', String(newHs));
             return newHs;
           });
         }
@@ -312,12 +310,11 @@ function CrestDiver() {
 
   return (
     <div
-      style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }}
-      onMouseDown={handleDown}
-      onMouseUp={handleUp}
-      onMouseLeave={handleUp}
-      onTouchStart={(e) => { e.preventDefault(); handleDown(); }}
-      onTouchEnd={(e) => { e.preventDefault(); handleUp(); }}
+      style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden', touchAction: 'none', userSelect: 'none' }}
+      onPointerDown={() => { if (gameState === 'playing') setDiving(true); }}
+      onPointerUp={handleUp}
+      onPointerLeave={handleUp}
+      onPointerCancel={handleUp}
     >
       <canvas ref={canvasRef} />
 
@@ -349,7 +346,7 @@ function CrestDiver() {
         <Overlay>
           <h1 style={titleStyle}>CREST DIVER</h1>
           <p style={subStyle}>Hold to dive down slopes. Launch off crests. Thread the gold rings.</p>
-          <button className="crest-btn" style={btnStyle} onClick={startGame}>Tap / Space to Dive</button>
+          <button data-testid="start-btn" className="crest-btn" style={btnStyle} onClick={startGame}>Tap / Space to Dive</button>
           <p style={{ ...hintStyle, marginTop: 22 }}>High Score: {highScore}</p>
         </Overlay>
       )}
@@ -359,7 +356,7 @@ function CrestDiver() {
           <h1 style={{ ...titleStyle, color: '#ff5fa0', textShadow: '0 0 24px rgba(255,60,140,0.85)' }}>SIGNAL LOST</h1>
           <p style={subStyle}>Score: {score}{score >= highScore && score > 0 ? '  —  NEW HIGH SCORE!' : ''}</p>
           <p style={hintStyle}>Best: {highScore}</p>
-          <button className="crest-btn" style={btnStyle} onClick={startGame}>Try Again</button>
+          <button data-testid="start-btn" className="crest-btn" style={btnStyle} onClick={startGame}>Try Again</button>
         </Overlay>
       )}
     </div>
@@ -367,6 +364,14 @@ function CrestDiver() {
 }
 
 function Overlay({ children }) {
+  window.__game = {
+    phase: gameState === 'start' ? 'menu' : gameState === 'gameover' ? 'over' : 'playing', score: Math.floor(worldRef.current?.score || 0),
+    get downhill() {
+      const w = worldRef.current;
+      const difficulty = clamp((w?.distance || 0) / 42000, 0, 1);
+      return !!w && elevationAt(w.distance + 20, w.seed, difficulty) < elevationAt(w.distance, w.seed, difficulty);
+    },
+  };
   return (
     <div style={{
       position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
@@ -447,7 +452,7 @@ function updateWorld(w, dt, groundBaseY, playerScreenX, synth) {
   }
 
   w.distance += w.speed * dt;
-  w.score += w.speed * dt * SCORE_PER_DISTANCE;
+  if (w.distance > 300) w.score += w.speed * dt * SCORE_PER_DISTANCE; // the run-up is free
 
   if (w.diving && !w.airborne && Math.random() < 0.6) {
     spawnBurst(w, playerScreenX + (Math.random() - 0.5) * 10, w.playerY + PLAYER_RADIUS, '#ffd24a', 1, 50);

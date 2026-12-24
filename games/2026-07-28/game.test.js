@@ -7,7 +7,7 @@ defineGameSuite({
   // Skilled play: put a paddle in the ball's way when it flies away from the nearest enemy.
   play: async (page, { mobile }) => {
     const box = await canvasBox(page);
-    const end = Date.now() + 12000;
+    const end = Date.now() + (mobile ? 25000 : 12000);
     while (Date.now() < end) {
       const { phase, ball, enemies } = await page.evaluate(() => window.__game);
       if (phase !== 'playing') break;

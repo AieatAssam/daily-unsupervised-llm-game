@@ -1,90 +1,20 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-06-14 Forge Ahead', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-06-14/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    expect(gameContent).toContain('FORGE AHEAD');
-
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Start the game from the title screen
-    await page.click('text=START');
-    await page.waitForTimeout(500);
-
-    // Forge a tile by clicking the canvas
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    await page.click('text=START');
-    await page.waitForTimeout(300);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    for (let i = 0; i < 10; i++) {
-      await page.click('canvas');
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-06-14',
+  // Skilled play: forge a tile when the marker is over a gap.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    const end = Date.now() + 18000;
+    while (Date.now() < end) {
+      const { phase, gapAhead } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      if (gapAhead) await (mobile ? page.touchscreen.tap(x, y) : page.mouse.click(x, y));
+      await page.waitForTimeout(60);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    await page.click('text=START');
-    await page.waitForTimeout(500);
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('text=START');
-    await page.waitForTimeout(500);
-
-    // Forge a few tiles to generate score
-    for (let i = 0; i < 5; i++) {
-      await page.click('canvas');
-      await page.waitForTimeout(300);
-    }
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the orb falls into three gaps.
 });
