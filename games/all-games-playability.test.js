@@ -96,8 +96,33 @@ async function fps(page) {
   }));
 }
 
+// Taps the start button on an emulated phone. Mouse clicks hide this class of
+// bug: a touchstart handler that calls preventDefault() swallows the click.
+async function expectTouchStarts(browser, game) {
+  const context = await browser.newContext({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/${game.file}`);
+    await page.waitForLoadState('domcontentloaded');
+    const marked = page.locator('[data-testid="start-btn"]:visible');
+    const button = marked.or(page.locator('button:visible').filter({ hasText: startText })).first();
+    // Games that start by tapping the canvas have no button to check.
+    if (!await button.waitFor({ timeout: 5000 }).then(() => true, () => false)) return;
+    const handle = await button.elementHandle();
+    // Tap the spot, not the element: in some games the panel behind the button takes the tap.
+    await button.scrollIntoViewIfNeeded();
+    const box = await button.boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect.poll(async () => !(await handle.isVisible().catch(() => false))
+      || await page.evaluate(() => window.__game?.phase === 'playing'),
+    { message: 'tapping the start button on a phone does not start the game', timeout: 5000 }).toBe(true);
+  } finally {
+    await context.close();
+  }
+}
+
 for (const game of games) {
-  test(`${game.id} ${game.name} — generic playability (${game.difficulty})`, async ({ page }) => {
+  test(`${game.id} ${game.name} — generic playability (${game.difficulty})`, async ({ page, browser }) => {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`/${game.file}`);
@@ -131,5 +156,7 @@ for (const game of games) {
     await clickStart(page);
     await exerciseControls(page, game.controls);
     expect(errors, 'page errors on mobile').toEqual([]);
+
+    await expectTouchStarts(browser, game);
   });
 }
