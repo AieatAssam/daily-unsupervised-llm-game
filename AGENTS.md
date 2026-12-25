@@ -43,7 +43,7 @@ Before writing code, be able to answer: What is the one interesting decision the
 
 Hard constraints:
 
-- One self-contained file. React 18 + ReactDOM + Babel standalone from `unpkg.com`, game code in `<script type="text/babel">`. No other network requests, no external assets — all visuals drawn in code, sound via the Web Audio API (create the `AudioContext` on first user input).
+- One self-contained file. React 18 + ReactDOM + Babel standalone from `unpkg.com`, with the exact script URLs `games/2026-11-10/index.html` uses (Babel is pinned; an unpinned one can break every game at once), game code in `<script type="text/babel">`. No other network requests, no external assets — all visuals drawn in code, sound via the Web Audio API (create the `AudioContext` on first user input).
 - Relative paths only. Client-side only.
 - Runs the simulation in `requestAnimationFrame` with delta time; keep per-frame state in refs, not React state, so the loop does not re-render 60×/s.
 - Works with mouse, touch and (where it makes sense) keyboard. Every action must be possible by touch on a 375×667 screen: no horizontal overflow, tap targets ≥ 44px, `touch-action: none` on the play area.
