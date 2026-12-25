@@ -13,9 +13,9 @@ const dropAt = async (page, mobile, x) => {
 const dropAll = async (page, mobile, ms, columnFor) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    const { phase, ready, orb } = await page.evaluate(() => window.__game);
+    const { phase, ready, orb, orbs } = await page.evaluate(() => window.__game);
     if (phase !== 'playing') break;
-    if (ready) await dropAt(page, mobile, columnFor(orb));
+    if (ready) await dropAt(page, mobile, columnFor(orb, orbs));
     await page.waitForTimeout(60);
   }
 };
@@ -24,6 +24,7 @@ defineGameSuite({
   id: '2026-06-06',
   // Skilled play: give each size of orb a column of its own, so that equal orbs meet and merge.
   play: (page, { mobile }) => dropAll(page, mobile, 12000, orb => [0.08, 0.27, 0.52, 0.85][orb - 1]),
-  // Losing: one tall pile in the middle.
-  lose: page => dropAll(page, false, 85000, () => 0.5),
+  // Losing: put each orb on the highest one of another size, so that nothing merges.
+  lose: page => dropAll(page, false, 85000, (orb, orbs) =>
+    orbs.filter(o => o.size !== orb).sort((a, b) => a.top - b.top)[0]?.x ?? 0.5),
 });
