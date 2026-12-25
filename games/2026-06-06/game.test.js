@@ -10,19 +10,20 @@ const dropAt = async (page, mobile, x) => {
   await page.mouse.click(px, py);
 };
 
-// Give each size of orb a column of its own. Equal orbs merge, and in the end the columns grow too tall.
-const stack = async (page, mobile, ms) => {
+const dropAll = async (page, mobile, ms, columnFor) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     const { phase, ready, orb } = await page.evaluate(() => window.__game);
     if (phase !== 'playing') break;
-    if (ready) await dropAt(page, mobile, [0.08, 0.27, 0.52, 0.85][orb - 1]);
+    if (ready) await dropAt(page, mobile, columnFor(orb));
     await page.waitForTimeout(60);
   }
 };
 
 defineGameSuite({
   id: '2026-06-06',
-  play: (page, { mobile }) => stack(page, mobile, 12000),
-  lose: page => stack(page, false, 85000),
+  // Skilled play: give each size of orb a column of its own, so that equal orbs meet and merge.
+  play: (page, { mobile }) => dropAll(page, mobile, 12000, orb => [0.08, 0.27, 0.52, 0.85][orb - 1]),
+  // Losing: one tall pile in the middle.
+  lose: page => dropAll(page, false, 85000, () => 0.5),
 });
