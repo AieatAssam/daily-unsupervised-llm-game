@@ -21,6 +21,7 @@
   }
   #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
   canvas.particles { position: fixed; top: 0; left: 0; pointer-events: none; z-index: 0; }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -97,7 +98,7 @@ function spawnBurst(x, y, color) {
     ps.forEach(p => { p.x+=p.vx; p.y+=p.vy; p.life-=0.04; p.vy+=0.1; });
     ps.forEach(p => {
       if(p.life<=0) return;
-      ctx.beginPath(); ctx.arc(p.x,p.y,3*p.life,0,Math.PI*2);
+      ctx.beginPath(); ctx.arc(p.x,p.y,Math.max(0, 3*p.life),0,Math.PI*2);
       ctx.fillStyle = p.color.replace(')',`,${p.life})`).replace('rgb','rgba');
       ctx.fill();
     });
@@ -385,6 +386,7 @@ function Game() {
             if(ns > highScore) {
               setHighScore(ns);
               localStorage.setItem('pixellogic-highscore', String(ns));
+              localStorage.setItem('arcade.2026-07-20.best', String(ns));
             }
             return ns;
           });
@@ -423,6 +425,14 @@ function Game() {
   const rowSat = playerGrid ? Array.from({length:n},(_,r)=>cluesSatisfied(playerGrid[r], rowClues[r])) : [];
   const colSat = playerGrid ? Array.from({length:n},(_,c)=>cluesSatisfied(playerGrid.map(row=>row[c]), colClues[c])) : [];
 
+  window.__game = {
+    phase: screen !== 'play' ? 'menu' : gameOver && timeLeft === 0 ? 'over' : 'playing',
+    score,
+    puzzle: puzzleIdx,
+    solution: puzzle.grid,
+    filled: playerGrid,
+  };
+
   if(screen === 'menu') {
     return (
       <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:24,zIndex:10,position:'relative'}}>
@@ -435,7 +445,7 @@ function Game() {
           Wrong fills cost <b style={{color:'#ff4060'}}>−5 seconds</b>
         </div>
         <div style={{color:'#a060ff',fontSize:'0.9rem'}}>High Score: <span style={{color:'#ffcc00'}}>{highScore}</span></div>
-        <button id="start-btn" onClick={startGame} style={{
+        <button id="start-btn" data-testid="start-btn" onClick={startGame} style={{
           padding:'14px 48px',fontSize:'1.3rem',fontWeight:'bold',letterSpacing:3,
           background:'linear-gradient(135deg,#00ffe0,#a040ff)',border:'none',borderRadius:8,
           color:'#000',cursor:'pointer',boxShadow:'0 0 30px #00ffe080',transition:'transform 0.1s'
@@ -459,7 +469,7 @@ function Game() {
           <div style={{fontSize:'2rem',color:'#ffcc00'}}>Score: {score}</div>
           <div style={{color:'#a040ff'}}>Best: {highScore}</div>
           <div style={{display:'flex',gap:16,marginTop:8}}>
-            <button id="start-btn" onClick={startGame} style={{
+            <button id="start-btn" data-testid="start-btn" onClick={startGame} style={{
               padding:'12px 36px',fontSize:'1.1rem',fontWeight:'bold',
               background:'linear-gradient(135deg,#00ffe0,#a040ff)',border:'none',borderRadius:8,
               color:'#000',cursor:'pointer',boxShadow:'0 0 20px #00ffe060'
@@ -559,6 +569,7 @@ function Game() {
                 return (
                   <div key={`${r},${c}`}
                     ref={el => cellRefs.current[`${r},${c}`] = el}
+                    data-testid={`cell-${r}-${c}`}
                     onClick={() => handleCellClick(r, c, false)}
                     onContextMenu={(e) => handleContextMenu(e, r, c)}
                     style={{

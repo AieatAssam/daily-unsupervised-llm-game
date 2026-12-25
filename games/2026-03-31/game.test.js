@@ -1,75 +1,19 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-31 Sequence Rush', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-31/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id*="game"], #root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Start the game first
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    // Rapid clicks to interact with numbers
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-03-31',
+  // Skilled play: tap the first round's numbers in order.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 9000;
+    for (let taps = 0; taps < 10 && Date.now() < end;) {
+      const { phase, next } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      if (next) {
+        await (mobile ? page.touchscreen.tap(next.x, next.y) : page.mouse.click(next.x, next.y));
+        taps++;
+      }
+      await page.waitForTimeout(100);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game — localStorage key is written on page load
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the clock runs out.
 });

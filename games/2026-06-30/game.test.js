@@ -1,80 +1,20 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-06-30 Flip Field', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-06-30/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    expect(gameContent).toContain('FLIP FIELD');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-
-    const bodyText = await page.textContent('body');
-    expect(bodyText.length).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error));
-
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-06-30',
+  // Skilled play: fall to the wall that has no spikes, and hover round the middle of a gate.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const flip = () => mobile ? page.touchscreen.tap(width / 2, height / 2) : page.mouse.click(width / 2, height / 2);
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const { phase, field } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const gate = field.gates[0];
+      const pull = !gate ? field.pull : gate.side === 'top' ? 1 : gate.side === 'bottom' ? -1 : field.y > gate.middle ? -1 : 1;
+      if (pull !== field.pull) await flip();
+      await page.waitForTimeout(40);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error));
-
-    await page.goto('/games/2026-06-30/index.html');
-    await page.waitForLoadState('networkidle');
-
-    await page.tap('body');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter((k) => {
-        const lower = k.toLowerCase();
-        return lower.includes('highscore') || lower.includes('score') || lower.includes('best');
-      });
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the spikes on the floor take the lives.
 });

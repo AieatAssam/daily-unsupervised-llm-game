@@ -1,133 +1,40 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-04-25 Neon Puck', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-04-25/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    page.on('console', msg => {
-      if (msg.type() === 'error') errors.push(msg.text());
-    });
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+// Steer with the mouse, or with a finger that stays on the screen.
+const pointer = async (page, mobile) => {
+  if (!mobile) return (x, y) => page.mouse.move(x, y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async (x, y) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+    down = true;
+  };
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toBeTruthy();
-    expect(bodyText.length).toBeGreaterThan(0);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasGameEl = await page.locator('[class*="game"], [id*="game"], [id="root"]').count();
-    expect(hasCanvas + hasGameEl).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    // Click to start game from menu
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    // Move mouse to control paddle
-    const canvas = await page.locator('canvas');
-    const box = await canvas.boundingBox();
-    if (box) {
-      await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.8);
-      await page.waitForTimeout(200);
-      await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.8);
-      await page.waitForTimeout(200);
-    }
-
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    const canvas = await page.locator('canvas');
-    const box = await canvas.boundingBox();
-
-    // Rapid mouse movements and clicks
-    for (let i = 0; i < 15; i++) {
-      const x = box ? box.x + (i % 5) * (box.width / 5) : 100 + i * 15;
-      const y = box ? box.y + box.height * 0.8 : 400;
-      await page.mouse.move(x, y);
+defineGameSuite({
+  id: '2026-04-25',
+  // Skilled play: stay under the puck, a little to one side so that it leaves at an angle.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page), steer = await pointer(page, mobile);
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const { phase, puck } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      await steer(box.x + (puck + 0.03) * box.width, box.y + box.height * 0.85);
       await page.waitForTimeout(40);
     }
-
-    for (let i = 0; i < 8; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+  },
+  // Losing: keep out of the puck's way.
+  lose: async page => {
+    const box = await canvasBox(page);
+    const end = Date.now() + 100000;
+    while (Date.now() < end) {
+      const { phase, puck } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      await page.mouse.move(box.x + (puck > 0.5 ? 0.03 : 0.97) * box.width, box.y + box.height * 0.85);
+      await page.waitForTimeout(80);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1200);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    // Tap to start (use click which works on all contexts)
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    // Move across screen to control paddle
-    await page.mouse.move(100, 580);
-    await page.waitForTimeout(200);
-    await page.mouse.move(275, 580);
-    await page.waitForTimeout(300);
-
-    expect(errors).toHaveLength(0);
-    const hasContent = await page.locator('body').count();
-    expect(hasContent).toBeGreaterThan(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Click to start
-    await page.click('body');
-    await page.waitForTimeout(1200);
-
-    const storageKeys = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(key =>
-        key.toLowerCase().includes('score') ||
-        key.toLowerCase().includes('high') ||
-        key.toLowerCase().includes('best') ||
-        key.toLowerCase().includes('record')
-      );
-    });
-
-    // neonPuckHighScore is initialized on mount
-    expect(storageKeys.length).toBeGreaterThan(0);
-
-    // Confirm localStorage is accessible and writable
-    const canUseStorage = await page.evaluate(() => {
-      try {
-        localStorage.setItem('_neon_puck_test', '42');
-        const v = localStorage.getItem('_neon_puck_test');
-        localStorage.removeItem('_neon_puck_test');
-        return v === '42';
-      } catch(e) { return false; }
-    });
-    expect(canUseStorage).toBe(true);
-  });
+  },
 });

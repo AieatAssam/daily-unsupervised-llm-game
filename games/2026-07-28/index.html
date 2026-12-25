@@ -20,6 +20,12 @@
     display: block;
     cursor: crosshair;
   }
+  [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -89,7 +95,7 @@ try { hiScore = parseInt(localStorage.getItem('neondeflect_hs') || '0') || 0; } 
 function saveHi() {
   if (score > hiScore) {
     hiScore = score;
-    try { localStorage.setItem('neondeflect_hs', String(hiScore)); } catch(e) {}
+    try { localStorage.setItem('neondeflect_hs', String(hiScore)); localStorage.setItem('arcade.2026-07-28.best', String(hiScore)); } catch(e) {}
   }
 }
 
@@ -129,7 +135,7 @@ function createEnemy() {
   else { x = margin; y = margin + Math.random() * (H() - margin*2); }
 
   const colorIdx = Math.floor(Math.random() * COLORS.length);
-  const spd = (W() * 0.0008) * (1 + wave * 0.15);
+  const spd = (Math.min(W(), H()) * 0.0004) * (1 + wave * 0.15);
   const angle = Math.atan2(cy - y, cx - x) + (Math.random() - 0.5) * 0.4;
   const r = W() * (0.025 + Math.random() * 0.015);
   return {
@@ -195,7 +201,7 @@ function initGame() {
   spawnInterval = 120; spawnCounter = 0; frameCount = 0;
   ball = createBall();
   // Spawn initial enemies
-  for (let i = 0; i < 3 + wave; i++) spawnEnemy();
+  for (let i = 0; i < 2 + wave; i++) spawnEnemy();
 }
 
 // ── Physics ──
@@ -304,7 +310,7 @@ function showFloatText(x, y, text, color) {
 // ── Enemies center check ──
 function enemiesTouchCenter(dt) {
   const cx = canvas.width / 2, cy = canvas.height / 2;
-  const dangerR = canvas.width * 0.08;
+  const dangerR = Math.min(canvas.width, canvas.height) * 0.08;
   for (let i = enemies.length - 1; i >= 0; i--) {
     const e = enemies[i];
     if (e.dying > 0) continue;
@@ -373,7 +379,7 @@ function update(dt) {
     const dx = cx - e.x, dy = cy - e.y;
     const d = Math.sqrt(dx*dx + dy*dy);
     if (d > 1) {
-      const steer = 0.001 * (1 + wave * 0.1);
+      const steer = 0.0004 * (1 + wave * 0.1); // slow enough to aim the ball before the first ones arrive
       e.vx += dx / d * steer;
       e.vy += dy / d * steer;
     }
@@ -459,7 +465,7 @@ function draw() {
     ctx.strokeRect(m, m, W - m*2, H - m*2);
 
     // Danger zone (center)
-    const dangerR = W * 0.08;
+    const dangerR = Math.min(W, H) * 0.08;
     const g2 = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, dangerR);
     g2.addColorStop(0, 'rgba(255,50,50,0.15)');
     g2.addColorStop(1, 'rgba(255,50,50,0)');
@@ -769,9 +775,21 @@ function loop(ts) {
   const dt = Math.min((ts - lastTime) / 1000, 0.05);
   lastTime = ts;
   update(dt);
+  const gamePhase = state === 'start' ? 'menu' : state === 'dead' ? 'over' : 'playing';
+  startBtn.hidden = gamePhase === 'playing';
+  startBtn.textContent = gamePhase === 'over' ? 'RETRY' : 'START';
+  window.__game = {
+    phase: gamePhase, score: score,
+    ball: ball && { x: ball.x / canvas.width, y: ball.y / canvas.height, vx: ball.vx / canvas.width, vy: ball.vy / canvas.height },
+    enemies: enemies.filter(e => !e.dying).map(e => ({ x: e.x / canvas.width, y: e.y / canvas.height })),
+  };
   draw();
   requestAnimationFrame(loop);
 }
+const startBtn = document.createElement('button');
+startBtn.dataset.testid = 'start-btn';
+startBtn.addEventListener('click', () => { handleClick(0, 0); });
+document.body.appendChild(startBtn);
 requestAnimationFrame((ts) => { lastTime = ts; loop(ts); });
 </script>
 </body>

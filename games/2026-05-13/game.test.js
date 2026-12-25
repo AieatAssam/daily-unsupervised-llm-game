@@ -1,88 +1,32 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-13 Arc Surge', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-13/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Where to click so that a quick shot from the gun meets the target: the ball leaves at about
+// 19.8 pixels a step and falls 0.28 faster each step. A click takes some 6 steps to arrive.
+const aim = (target, { width, height }) => {
+  const gun = { x: width / 2, y: height - 70 };
+  let best = null;
+  for (let n = 4; n < 60; n++) {
+    const x = target.x + target.vx * (n + 6), y = target.y + target.vy * (n + 6);
+    if (x < 15 || x > width - 15) break;
+    const vx = (x - gun.x) / n, vy = (y - gun.y - 0.14 * n * (n - 1)) / n;
+    const off = Math.abs(Math.hypot(vx, vy) - 19.8);
+    if (vy < 0 && off < 1 && (!best || off < best.off)) best = { x: gun.x + vx * 7, y: gun.y + vy * 7, off };
+  }
+  return best;
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toBeTruthy();
-    expect(bodyText.length).toBeGreaterThan(0);
-    // Title should be visible
-    expect(bodyText).toContain('ARC SURGE');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    // Start the game
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Rapid firing
-    for (let i = 0; i < 10; i++) {
-      await page.click('body', { position: { x: 300 + i * 10, y: 200 } });
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-05-13',
+  // Skilled play: lead each target and shoot.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 13000;
+    while (Date.now() < end) {
+      const { phase, targets } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const shot = targets.map(t => aim(t, page.viewportSize())).filter(Boolean).sort((a, b) => a.off - b.off)[0];
+      if (shot) await (mobile ? page.touchscreen.tap(shot.x, shot.y) : page.mouse.click(shot.x, shot.y));
+      await page.waitForTimeout(250);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ browser }) => {
-    const mobileContext = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const mobilePage = await mobileContext.newPage();
-    await mobilePage.goto('/games/2026-05-13/index.html');
-    await mobilePage.waitForLoadState('networkidle');
-
-    const errors = [];
-    mobilePage.on('pageerror', error => errors.push(error.message));
-
-    await mobilePage.tap('body');
-    await mobilePage.waitForTimeout(500);
-
-    const bodyText = await mobilePage.textContent('body');
-    expect(bodyText).toBeTruthy();
-    expect(errors).toHaveLength(0);
-
-    await mobileContext.close();
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Game pre-initialises the key on load
-    await page.waitForTimeout(500);
-
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      )
-    );
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: three targets escape.
 });

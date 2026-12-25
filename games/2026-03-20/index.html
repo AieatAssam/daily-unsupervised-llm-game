@@ -16,6 +16,7 @@
     @keyframes dangerPulse { 0%,100% { opacity: 0.3; } 50% { opacity: 0.9; } }
       html { overflow: hidden; }
     canvas { display: block; max-width: calc(100% - 2px); height: auto; margin: 0 auto; }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -139,10 +140,7 @@
         const onDown = (e) => {
           e.preventDefault();
           const gs = gsRef.current;
-          if (!gs || gs.phase === 'title' || gs.phase === 'gameover') {
-            startGame(); return;
-          }
-          if (gs.phase === 'playing') {
+          if (gs?.phase === 'playing') {
             if (!gs.audioCtx) gs.audioCtx = makeAudio();
             gs.holding = true;
           }
@@ -157,7 +155,12 @@
             gs.combo = 0;
           }
         };
-        const onKeyDown = (e) => { if (e.code === 'Space') { e.preventDefault(); onDown(e); } };
+        const onKeyDown = (e) => {
+          if (e.code !== 'Space') return;
+          e.preventDefault();
+          if (e.repeat) return; // after an overflow the key has to be pressed again
+          if (gsRef.current?.phase === 'playing') onDown(e); else startGame();
+        };
         const onKeyUp   = (e) => { if (e.code === 'Space') { e.preventDefault(); onUp(e); } };
 
         canvas.addEventListener('mousedown',  onDown);
@@ -199,7 +202,7 @@
         const ctx = canvas.getContext('2d');
 
         const loop = (ts) => {
-          const dt = lastTRef.current ? Math.min((ts - lastTRef.current) / 1000, 0.05) : 0.016;
+          const dt = lastTRef.current ? Math.min((ts - lastTRef.current) / 1000, 0.1) : 0.016;
           lastTRef.current = ts;
 
           const gs = gsRef.current;
@@ -231,6 +234,7 @@
                 const died = gs.lives <= 0;
                 if (died) {
                   gs.phase = 'gameover';
+                  localStorage.setItem('arcade.2026-03-20.best', String(Math.max(gs.highScore, gs.score)));
                   if (gs.score > gs.highScore) {
                     gs.highScore = gs.score;
                     localStorage.setItem('novaPulse_hs', gs.score);
@@ -500,6 +504,7 @@
       });
       const btnStyle = (color) => ({
         ...monoStyle(color, 18, false),
+        background: 'transparent',
         border: `2px solid ${color}`,
         padding: '12px 44px',
         cursor: 'pointer',
@@ -508,6 +513,13 @@
         letterSpacing: 2,
         marginTop: 10,
       });
+
+      window.__game = {
+        get phase() { return { playing: 'playing', gameover: 'over' }[gsRef.current?.phase] || 'menu'; },
+        get score() { return gsRef.current?.score || 0; },
+        get full() { return (gsRef.current?.ringR || 0) / (Math.min(canvasRef.current.width, canvasRef.current.height) * MAX_R_RATIO); }, // 1 is an overflow
+        get lives() { return gsRef.current?.lives; },
+      };
 
       return (
         <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
@@ -571,9 +583,9 @@
               <div style={{ color: 'rgba(255,255,255,0.4)', fontFamily: 'monospace', fontSize: 13, marginTop: 4 }}>
                 Hold / Click / Tap / Space
               </div>
-              <div style={btnStyle('#ffe000')} onClick={startGame}>
+              <button data-testid="start-btn" style={btnStyle('#ffe000')} onClick={startGame}>
                 PLAY
-              </div>
+              </button>
               {ui.highScore > 0 && (
                 <div style={monoStyle('#ff2d78', 15)}>BEST: {ui.highScore}</div>
               )}
@@ -588,9 +600,9 @@
               </div>
               <div style={monoStyle('#00f5ff', 30)}>SCORE: {ui.score}</div>
               <div style={monoStyle('#ffe000', 20)}>BEST: {ui.highScore}</div>
-              <div style={btnStyle('#a855f7')} onClick={startGame}>
+              <button data-testid="start-btn" style={btnStyle('#a855f7')} onClick={startGame}>
                 PLAY AGAIN
-              </div>
+              </button>
             </div>
           )}
         </div>

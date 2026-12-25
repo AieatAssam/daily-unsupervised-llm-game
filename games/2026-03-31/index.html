@@ -12,7 +12,13 @@
     body { background: #050010; overflow: hidden; }
     #root { width: 100vw; height: 100vh; overflow: hidden; }
     canvas { display: block; touch-action: none; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -173,10 +179,6 @@
 
         // ── Input ────────────────────────────────────────────────────────
         function onInput(cx, cy) {
-          if (G.phase === 'title' || G.phase === 'gameOver') {
-            startGame();
-            return;
-          }
           if (G.phase !== 'playing') return;
 
           let hit = false;
@@ -279,6 +281,7 @@
             if (G.timeLeft <= 0) {
               G.timeLeft = 0;
               G.phase = 'gameOver';
+              localStorage.setItem('arcade.2026-03-31.best', String(Math.max(G.best, G.score)));
               if (G.score > G.best) {
                 G.best = G.score;
                 localStorage.setItem(HS_KEY, G.best.toString());
@@ -519,28 +522,6 @@
             ctx.restore();
           }
 
-          // TAP TO START button
-          const by = cy + fs * 0.8 + (G.best > 0 ? 96 : 62);
-          const bw = 200, bh = 50;
-          const pulse = 0.82 + Math.sin(t * 2.8) * 0.18;
-          ctx.save();
-          ctx.globalAlpha = pulse;
-          ctx.strokeStyle = '#00ffff';
-          ctx.lineWidth = 2;
-          ctx.shadowColor = '#00ffff';
-          ctx.shadowBlur = 20;
-          ctx.fillStyle = 'rgba(0,255,255,0.10)';
-          ctx.beginPath();
-          ctx.roundRect(cx - bw / 2, by - bh / 2, bw, bh, 28);
-          ctx.fill();
-          ctx.stroke();
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.font = 'bold 20px monospace';
-          ctx.fillStyle = '#00ffff';
-          ctx.shadowBlur = 14;
-          ctx.fillText('TAP TO START', cx, by);
-          ctx.restore();
         }
 
         function drawPlaying() {
@@ -612,26 +593,6 @@
           ctx.shadowBlur = 0;
           ctx.fillText(`Round ${G.round}  ·  Best: ${G.best}`, cx, cy + 110);
 
-          // Play again button
-          const by = cy + 162;
-          const bw = 210, bh = 50;
-          const pulse = 0.80 + Math.sin(t * 3) * 0.20;
-          ctx.globalAlpha = pulse;
-          ctx.strokeStyle = '#00ffff';
-          ctx.lineWidth = 2;
-          ctx.shadowColor = '#00ffff';
-          ctx.shadowBlur = 20;
-          ctx.fillStyle = 'rgba(0,255,255,0.10)';
-          ctx.beginPath();
-          ctx.roundRect(cx - bw / 2, by - bh / 2, bw, bh, 28);
-          ctx.fill();
-          ctx.stroke();
-          ctx.font = 'bold 20px monospace';
-          ctx.fillStyle = '#00ffff';
-          ctx.shadowBlur = 12;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('PLAY AGAIN', cx, by);
           ctx.restore();
         }
 
@@ -668,8 +629,19 @@
         let lastTs = 0;
         let raf;
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { title: 'menu', gameOver: 'over' }[G.phase] || 'playing'; },
+          get score() { return G.score; },
+          get next() { const orb = G.phase === 'playing' && G.orbs.find(o => o.alive && o.val === G.target); return orb ? { x: orb.x, y: orb.y } : null; },
+        };
         function loop(ts) {
-          const dt = Math.min((ts - lastTs) / 1000, 0.05);
+          startBtn.hidden = !['title', 'gameOver'].includes(G.phase);
+          startBtn.textContent = G.phase === 'gameOver' ? 'RETRY' : 'START';
+          const dt = Math.min((ts - lastTs) / 1000, 0.1);
           lastTs = ts;
 
           update(dt);

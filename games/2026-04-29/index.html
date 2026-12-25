@@ -10,7 +10,13 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #08000f; overflow: hidden; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -68,7 +74,7 @@
         phase: 'start',
         score: 0,
         highScore: parseInt(localStorage.getItem(LS_KEY) || '0'),
-        timeLeft: 90,
+        timeLeft: 75,
         combo: 0,
         targets: [],
         particles: [],
@@ -128,7 +134,7 @@
         function startGame() {
           const g = G.current;
           g.phase = 'playing';
-          g.score = 0; g.timeLeft = 90; g.combo = 0;
+          g.score = 0; g.timeLeft = 75; g.combo = 0;
           g.targets = []; g.particles = []; g.texts = [];
           g.bm = null; g.aim = null; g.spawnTimer = 0; g.throwHits = 0;
           for (let i = 0; i < 6; i++) spawnTarget();
@@ -163,7 +169,6 @@
         function onPointerDown(e) {
           const g = G.current;
           const { x, y } = getCoords(e);
-          if (g.phase === 'start' || g.phase === 'gameover') { startGame(); return; }
           if (g.phase === 'playing') throwBoomerang(x, y);
         }
 
@@ -193,6 +198,7 @@
               g.highScore = g.score;
               localStorage.setItem(LS_KEY, g.highScore.toString());
             }
+            localStorage.setItem('arcade.2026-04-29.best', String(g.highScore));
             playSound(160, 'sawtooth', 0.6, 0.35);
             return;
           }
@@ -305,7 +311,6 @@
           ctx.globalAlpha = pulse;
           ctx.fillStyle = '#ffff00'; ctx.shadowColor = '#ffff00'; ctx.shadowBlur = 22;
           ctx.font = `bold ${Math.min(w / 20, 26)}px 'Courier New', monospace`;
-          ctx.fillText('[ CLICK TO PLAY ]', w/2, h/2 + fs + 118);
           ctx.shadowBlur = 0; ctx.globalAlpha = 1;
         }
 
@@ -457,14 +462,25 @@
           ctx.globalAlpha = pulse;
           ctx.fillStyle = '#ff00ff'; ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 18;
           ctx.font = `bold ${Math.min(w / 22, 22)}px 'Courier New', monospace`;
-          ctx.fillText('[ CLICK TO PLAY AGAIN ]', w/2, h/2 + fs + 76);
           ctx.shadowBlur = 0; ctx.globalAlpha = 1;
         }
 
         // ── Main loop ─────────────────────────────────────────────────
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[G.current.phase] || 'playing'; },
+          get score() { return G.current.score; },
+          get flying() { return !!G.current.bm; },
+          get targets() { return G.current.targets.filter(t => !t.hit).map(t => ({ x: t.x / canvas.width, y: t.y / canvas.height, gold: t.isGold })); },
+        };
         function loop(ts) {
           const g = G.current;
-          const dt = Math.min((ts - (g.lastTime || ts)) / 1000, 0.05);
+          const dt = Math.min((ts - (g.lastTime || ts)) / 1000, 0.1);
+          startBtn.hidden = g.phase === 'playing';
+          startBtn.textContent = g.phase === 'gameover' ? 'RETRY' : 'START';
           g.lastTime = ts;
 
           update(dt);

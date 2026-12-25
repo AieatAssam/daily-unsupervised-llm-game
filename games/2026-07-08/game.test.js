@@ -1,74 +1,40 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-08 Tangle Rush', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-08/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
-  });
+// Drag through the points with the mouse, or with a real finger on a phone.
+const drag = async (page, mobile, points) => {
+  if (!mobile) {
+    await page.mouse.move(points[0].x, points[0].y);
+    await page.mouse.down();
+    for (const p of points.slice(1)) await page.mouse.move(p.x, p.y);
+    await page.mouse.up();
+    return;
+  }
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, p) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] });
+  await touch('touchStart', points[0]);
+  for (const p of points.slice(1)) await touch('touchMove', p);
+  await touch('touchEnd');
+  await cdp.detach();
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const content = await page.textContent('body');
-    expect(content).toBeTruthy();
-    expect(content.length).toBeGreaterThan(0);
-    expect(content).toContain('TANGLE');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    // Click play button then interact
-    await page.click('button');
-    await page.waitForTimeout(500);
-    for (let i = 0; i < 10; i++) {
-      await page.mouse.move(200 + i * 20, 300 + i * 10);
-      await page.mouse.down();
-      await page.mouse.move(220 + i * 20, 320 + i * 10);
-      await page.mouse.up();
-      await page.waitForTimeout(40);
+defineGameSuite({
+  id: '2026-07-08',
+  // Skilled play: the first webs are wheels, so put the hub in the middle and the rest in a circle round it.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const ring = Math.min(width, height) * 0.32;
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const { phase, web } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing' || web.level > 2) break;
+      const count = web.nodes.length - 1;
+      const homes = web.nodes.map((_, i) => i === 0 ? { x: width / 2, y: height / 2 } : {
+        x: width / 2 + ring * Math.cos(i / count * Math.PI * 2), y: height / 2 + ring * Math.sin(i / count * Math.PI * 2),
+      });
+      const i = web.done ? -1 : web.nodes.findIndex((n, i) => Math.hypot(n.x - homes[i].x, n.y - homes[i].y) > 8);
+      if (i >= 0) await drag(page, mobile, [web.nodes[i], homes[i]]);
+      await page.waitForTimeout(100);
     }
-    await page.waitForTimeout(300);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('button');
-    await page.waitForTimeout(1000);
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') ||
-        k.includes('Hi') || k.includes('high')
-      )
-    );
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the time runs out.
 });

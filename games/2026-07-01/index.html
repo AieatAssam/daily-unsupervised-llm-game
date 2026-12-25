@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #07001a; overflow: hidden; cursor: none; user-select: none; -webkit-user-select: none; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -97,6 +103,7 @@
           const g = G.current;
           if (g.phase !== 'playing') return;
           g.phase = 'gameover';
+          localStorage.setItem('arcade.2026-07-01.best', String(Math.max(g.score, g.highScore)));
           if (g.score > g.highScore) {
             g.highScore = g.score;
             localStorage.setItem('neonHerd_highScore', String(g.score));
@@ -114,9 +121,22 @@
           for (let i = 0; i < 4; i++) g.sheep.push(mkSheep(g.nextId++));
         };
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { try { getAudio().resume(); } catch (_) {} resetFn.current(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[G.current.phase] || 'playing'; },
+          get score() { return G.current.score; },
+          get gate() { return { x: CW, y: G.current.gateY + G.current.gateH / 2 }; },
+          get sheep() { return G.current.sheep.filter(s => !s.scored && !s.lost).map(s => ({ x: s.x, y: s.y })); },
+        };
+
         const draw = (ts) => {
           G.current.raf = requestAnimationFrame(draw);
           const g = G.current;
+          startBtn.hidden = g.phase === 'playing';
+          startBtn.textContent = g.phase === 'gameover' ? 'RETRY' : 'START';
           const dt = Math.min(ts - lastTs, 50);
           lastTs = ts;
           g.frame++;
@@ -359,7 +379,7 @@
             ctx.globalAlpha = p.life;
             ctx.shadowColor=p.color; ctx.shadowBlur=10;
             ctx.fillStyle=p.color;
-            ctx.beginPath(); ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0, p.size * p.life), 0, Math.PI*2); ctx.fill();
           });
           ctx.globalAlpha=1; ctx.shadowBlur=0;
 
@@ -437,9 +457,7 @@
         const c = canvasRef.current;
         if (!c) return;
         const r = c.getBoundingClientRect();
-        const src = e.touches ? e.touches[0] : e;
-        G.current.mouse = { x: src.clientX - r.left, y: src.clientY - r.top };
-        if (e.touches) e.preventDefault();
+        G.current.mouse = { x: e.clientX - r.left, y: e.clientY - r.top };
       }, []);
 
       const handleClick = useCallback(() => {
@@ -453,11 +471,10 @@
           ref={canvasRef}
           width={CW}
           height={CH}
-          style={{ display: 'block' }}
-          onMouseMove={handleMove}
-          onTouchMove={handleMove}
+          style={{ display: 'block', touchAction: 'none' }}
+          onPointerDown={handleMove}
+          onPointerMove={handleMove}
           onClick={handleClick}
-          onTouchStart={handleClick}
         />
       );
     };

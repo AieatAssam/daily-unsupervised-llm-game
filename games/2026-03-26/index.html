@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #080018; overflow: hidden; font-family: Arial, sans-serif; }
     canvas { display: block; margin: 0 auto; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -142,12 +143,12 @@
         }
       };
 
-      const addRow = (s) => {
+      const addRow = (s, short) => {
         const { R, W } = s;
         const DX = R * 2;
         const cols = Math.floor(W / DX);
         const newRow = [];
-        for (let c = 0; c < cols; c++)
+        for (let c = 0; c < cols - short; c++)
           newRow[c] = Math.random() < 0.78
             ? Math.floor(Math.random() * Math.min(4 + Math.floor(s.score/800), 6))
             : null;
@@ -227,7 +228,8 @@
         }
 
         // Add new row every 8 shots
-        if (s.shots % 8 === 0) addRow(s);
+        // Two at a time, so that every row keeps its half-bubble offset.
+        if (s.shots % 16 === 0) { addRow(s, 1); addRow(s, 0); }
       };
 
       // ── Drawing ──────────────────────────────────────────────────────────────
@@ -410,13 +412,21 @@
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
         const loop = () => {
           const s = stateRef.current;
           if (!s) { rafRef.current = requestAnimationFrame(loop); return; }
 
           if (s.phase === 'playing') {
             // Move projectile
-            if (s.proj) {
+            for (let n = stepsDue(); n > 0 && s.proj; n--) {
               s.proj.x += s.proj.vx;
               s.proj.y += s.proj.vy;
               // Wall bounce
@@ -454,6 +464,7 @@
               const stored = parseInt(localStorage.getItem('bubbleBlitz_highScore') || '0');
               const hs = Math.max(s.score, stored);
               localStorage.setItem('bubbleBlitz_highScore', hs.toString());
+              localStorage.setItem('arcade.2026-03-26.best', String(hs));
               setHighScore(hs);
               setScore(s.score);
               setPhase('gameover');
@@ -480,26 +491,8 @@
 
       // ── Handlers ─────────────────────────────────────────────────────────────
       const onMove  = (e) => { if (stateRef.current?.phase === 'playing') aimAt(e.clientX, e.clientY); };
-      const onClick = (e) => { if (stateRef.current?.phase === 'playing') { aimAt(e.clientX, e.clientY); shoot(); } };
+      const onRelease = (e) => { if (stateRef.current?.phase === 'playing') { aimAt(e.clientX, e.clientY); shoot(); } };
       // Touch: aim while holding, shoot on release
-      const onTouchStart = (e) => {
-        e.preventDefault();
-        const t = e.touches[0] || e.changedTouches[0];
-        if (!t) return;
-        if (stateRef.current?.phase === 'playing') aimAt(t.clientX, t.clientY);
-      };
-      const onTouchMove = (e) => {
-        e.preventDefault();
-        const t = e.touches[0] || e.changedTouches[0];
-        if (!t) return;
-        if (stateRef.current?.phase === 'playing') aimAt(t.clientX, t.clientY);
-      };
-      const onTouchEnd = (e) => {
-        e.preventDefault();
-        const t = e.changedTouches[0];
-        if (!t) return;
-        if (stateRef.current?.phase === 'playing') { aimAt(t.clientX, t.clientY); shoot(); }
-      };
 
       // ── Overlay styles ───────────────────────────────────────────────────────
       const overlay = {
@@ -513,14 +506,17 @@
         color:'#fff', cursor:'pointer', boxShadow:`0 0 36px ${c1}99`,
       });
 
+      window.__game = {
+        get phase() { return { start: 'menu', gameover: 'over' }[phase] || phase; },
+        get score() { return phase === 'start' ? 0 : stateRef.current.score; },
+        get board() { const s = stateRef.current; return s && { W: s.W, H: s.H, R: s.R, colour: s.curColor, grid: s.grid.map(row => Array.from(row, c => c ?? null)), flying: !!s.proj }; },
+      };
+
       return (
         <div style={{ display:'flex', justifyContent:'center', height:'100vh', background:'#080018' }}>
           <div style={{ position:'relative', width:'100%', maxWidth:520 }}>
             <canvas ref={canvasRef}
-              onMouseMove={onMove} onClick={onClick}
-              onTouchStart={onTouchStart}
-              onTouchMove={onTouchMove}
-              onTouchEnd={onTouchEnd}
+              onPointerDown={onMove} onPointerMove={onMove} onPointerUp={onRelease}
               style={{ cursor:'crosshair', touchAction:'none', display:'block' }}
             />
 
@@ -538,9 +534,9 @@
                   Move mouse to aim · Click to shoot<br/>
                   Touch and hold to aim · Release to shoot<br/>
                   Chain pop combos for massive multipliers!<br/>
-                  New row added every 8 shots — don't let them reach the danger line!
+                  Two new rows every 16 shots — don't let them reach the danger line!
                 </div>
-                <button onClick={initGame} style={btn('#7b2fff','#00f5ff')}>PLAY NOW</button>
+                <button data-testid="start-btn" onClick={initGame} style={btn('#7b2fff','#00f5ff')}>PLAY NOW</button>
                 {highScore > 0 && (
                   <div style={{ marginTop:18, color:'#ffcc00', fontSize:15 }}>Best: {highScore}</div>
                 )}
@@ -557,7 +553,7 @@
                   Score: <span style={{ color:'#00f5ff' }}>{score}</span>
                 </div>
                 <div style={{ fontSize:17, color:'#ffcc00', marginBottom:34 }}>Best: {highScore}</div>
-                <button onClick={initGame} style={btn('#ff2d78','#7b2fff')}>PLAY AGAIN</button>
+                <button data-testid="start-btn" onClick={initGame} style={btn('#ff2d78','#7b2fff')}>PLAY AGAIN</button>
               </div>
             )}
           </div>

@@ -14,7 +14,7 @@
     font-family: 'Segoe UI', Arial, sans-serif;
     background: linear-gradient(135deg, #1a0030, #001a3a, #3a1400, #2a0030, #00261a);
     background-size: 400% 400%;
-    animation: bgShift 18s ease infinite;
+    animation: bgShift 18s steps(40) infinite; /* a smooth shift repaints the whole page every frame */
     color: #fff;
     touch-action: none;
     user-select: none;
@@ -272,6 +272,7 @@
     .ctrl-btn { font-size: 13px; padding: 12px 4px; }
     .ctrl-icon { font-size: 20px; }
   }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -488,7 +489,7 @@ function doCharge(game, cb) {
   if (game.over || game.chargeCooldown > 0) return;
   game.chargeCooldown = CHARGE_COOLDOWN;
   game.energy = clamp(game.energy + CHARGE_AMOUNT, 0, 100);
-  game.heat = clamp(game.heat + CHARGE_HEAT_BASE + (game.level - 1) * CHARGE_HEAT_PER_LEVEL, 0, 100);
+  game.heat = clamp(game.heat + CHARGE_HEAT_BASE + (game.level - 1) * CHARGE_HEAT_PER_LEVEL, 0, 110); // past 100, or the cooling below would always save it
   spawnChargeParticles(game);
   cb.onCharge();
 }
@@ -524,7 +525,7 @@ function updateGame(game, dt, canvas, cb) {
 
   const heatDecay = Math.max(1.5, HEAT_DECAY_BASE - (game.level - 1) * HEAT_DECAY_PER_LEVEL);
   const energyDecay = ENERGY_DECAY_BASE + (game.level - 1) * ENERGY_DECAY_PER_LEVEL;
-  game.heat = clamp(game.heat - heatDecay * dt, 0, 100);
+  game.heat = Math.max(0, game.heat - heatDecay * dt);
   game.energy = clamp(game.energy - energyDecay * dt, 0, 100);
 
   const inSweet = game.heat >= game.sweetMin && game.heat <= game.sweetMax;
@@ -544,7 +545,7 @@ function updateGame(game, dt, canvas, cb) {
     game.comboTimer = 0;
   }
 
-  game.score += game.energy * game.multiplier * SCORE_RATE * dt;
+  if (game.survivalTime > 1) game.score += game.energy * game.multiplier * SCORE_RATE * dt; // one second to look around
 
   if (game.heat >= 100) {
     game.lives--;
@@ -670,11 +671,14 @@ function draw(ctx, canvas, game) {
   for (const p of game.particles) {
     ctx.save();
     ctx.globalAlpha = Math.max(0, p.life);
-    ctx.shadowColor = p.color;
-    ctx.shadowBlur = 12;
     ctx.fillStyle = p.color;
+    const size = Math.max(0.5, p.size * p.life);
     ctx.beginPath();
-    ctx.arc(p.x, p.y, Math.max(0.5, p.size * p.life), 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha *= 0.25; // the glow
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, size * 2.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -726,6 +730,7 @@ function App() {
       const prevBest = Number(localStorage.getItem(HIGH_SCORE_KEY)) || 0;
       if (score > prevBest) {
         localStorage.setItem(HIGH_SCORE_KEY, String(score));
+        localStorage.setItem('arcade.2026-06-15.best', String(score));
         setHighScore(score);
         setIsNewBest(true);
       } else {
@@ -821,6 +826,11 @@ function App() {
     sndStart();
   }
 
+  window.__game = {
+    phase: screen === 'start' ? 'menu' : screen === 'gameover' ? 'over' : 'playing', score: Math.floor(gameRef.current?.score || 0),
+    get heat() { return gameRef.current?.heat; },
+    get zone() { const g = gameRef.current; return g && [g.sweetMin, g.sweetMax]; },
+  };
   return (
     <div className="app">
       <div className="hud">
@@ -870,7 +880,7 @@ function App() {
               <span className="vent-tag">VENT</span> cools Heat down, but costs Energy.<br/>
               Let the ring hit 100% and the reactor goes critical &mdash; lose all 3 cores and it's game over!
             </p>
-            <button className="btn" onClick={startGame}>START</button>
+            <button data-testid="start-btn" className="btn" onClick={startGame}>START</button>
             <div className="controls-hint">&uarr; / W / Space = Charge &nbsp;&middot;&nbsp; &darr; / S = Vent &nbsp;&middot;&nbsp; or use the buttons below</div>
           </div>
         )}
@@ -884,7 +894,7 @@ function App() {
               <div className="stat"><div className="stat-label">Best</div><div className="stat-value">{highScore}</div></div>
               <div className="stat"><div className="stat-label">Level Reached</div><div className="stat-value">{hud.level}</div></div>
             </div>
-            <button className="btn" onClick={startGame}>RETRY</button>
+            <button data-testid="start-btn" className="btn" onClick={startGame}>RETRY</button>
           </div>
         )}
       </div>

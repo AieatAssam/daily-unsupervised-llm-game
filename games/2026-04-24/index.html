@@ -12,7 +12,13 @@
     body { background: #06001a; overflow: hidden; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
     canvas { display: block; touch-action: none; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -105,6 +111,19 @@
       });
     }
 
+    // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+    let stepAt = performance.now();
+    const stepsDue = () => {
+      const now = performance.now();
+      const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+      stepAt = n === 5 ? now : stepAt + n / 0.06;
+      return n;
+    };
+
+    const startBtn = document.createElement('button');
+    startBtn.dataset.testid = 'start-btn';
+    document.body.appendChild(startBtn);
+
     /* ── Main component ───────────────────────────────────────── */
     function HyperDash() {
       const canvasRef = useRef(null);
@@ -135,6 +154,7 @@
           score: 0,
           hi,
           dist: 0,
+          bonus: 0, // from gems
           speed: 5,
           spawnT: 0,
           spawnI: 115,
@@ -170,12 +190,12 @@
           s.obs.push({ id, type: 'spike', x: GW + 20, n, spd, passed: false });
         } else if (r < 0.8) {
           // Low barrier (must duck)
-          const bH = 55 + Math.random() * 25; // bar height from ground
+          const bH = 26 + Math.random() * 14; // bar height from ground: lower than a runner, higher than a slide
           s.obs.push({ id, type: 'bar', x: GW + 20, bH, spd, passed: false });
         } else {
           // Spike then barrier (must jump then duck)
           s.obs.push({ id: s.obsId++, type: 'spike', x: GW + 20, n: 1, spd, passed: false });
-          s.obs.push({ id, type: 'bar', x: GW + 360, bH: 60 + Math.random() * 20, spd, passed: false });
+          s.obs.push({ id, type: 'bar', x: GW + 20 + 72 * spd, bH: 26 + Math.random() * 14, spd, passed: false });
         }
       }
 
@@ -208,6 +228,7 @@
             }
             p.y = GROUND_Y; p.vy = 0;
             p.onGround = true; p.jumping = false; p.dj = false;
+            if (p.slide) { p.slide = false; p.duck = true; p.duckT = DUCK_FRAMES; }
           } else {
             p.onGround = false;
           }
@@ -219,7 +240,7 @@
         s.spawnI = Math.max(55, 115 - Math.floor(s.dist / 1500) * 6);
 
         // Score
-        s.score = Math.floor(s.dist / 8) + s.cleared * 15;
+        if (!p.dead) s.score = Math.max(0, Math.floor((s.dist - 300) / 8)) + s.cleared * 15 + s.bonus; // the first second is free
 
         // Spawn obstacles
         s.spawnT++;
@@ -292,7 +313,7 @@
           // Gem collision
           s.gems = s.gems.filter(g => {
             if (Math.abs(g.x - PLAYER_X) < 22 && Math.abs(g.y - (p.y - pH / 2)) < 22) {
-              s.score += 60 * Math.max(1, Math.floor(s.combo / 4 + 1));
+              s.bonus += 60 * Math.max(1, Math.floor(s.combo / 4 + 1));
               beep(ac.current, 'gem');
               burst(s.parts, g.x, g.y, '#ffee00', 12, 1.1);
               return false;
@@ -301,7 +322,8 @@
           });
         }
 
-        if (p.dead) {
+        if (p.dead && !s.ending) {
+          s.ending = true;
           if (s.score > s.hi) {
             s.hi = s.score;
             localStorage.setItem('hyperDashBest', s.score);
@@ -309,6 +331,7 @@
           }
           setTimeout(() => {
             s.phase = 'dead';
+            localStorage.setItem('arcade.2026-04-24.best', String(s.hi));
             setPhase('dead');
             setScore(s.score);
             setBest(s.hi);
@@ -594,7 +617,7 @@
           cx.shadowColor = pt.color;
           cx.fillStyle = pt.color;
           cx.beginPath();
-          cx.arc(pt.x, pt.y, pt.r * pt.life, 0, Math.PI * 2);
+          cx.arc(pt.x, pt.y, Math.max(0, pt.r * pt.life), 0, Math.PI * 2);
           cx.fill();
         });
         cx.globalAlpha = 1;
@@ -654,7 +677,7 @@
 
           cx.fillStyle = '#ffffff';
           cx.font = '19px Courier New';
-          cx.fillText('SPACE / Click — Jump  (double jump!)', GW / 2, GH / 2 - 5);
+          cx.fillText('SPACE / Tap — Jump  (double jump!)', GW / 2, GH / 2 - 5);
           cx.fillStyle = '#aaaaff';
           cx.font = '17px Courier New';
           cx.fillText('↓ S / Swipe Down — Duck under barriers', GW / 2, GH / 2 + 28);
@@ -665,7 +688,6 @@
           cx.shadowColor = '#ff3399';
           cx.fillStyle = '#ff3399';
           cx.font = 'bold 26px Courier New';
-          cx.fillText('▶  TAP TO START  ◀', GW / 2, GH / 2 + 90);
           cx.shadowBlur = 0;
           cx.globalAlpha = 1;
         }
@@ -673,8 +695,11 @@
 
       /* ── Game loop ──────────────────────────────────────────── */
       const loop = useCallback(() => {
-        update();
+        for (let n = stepsDue(); n > 0; n--) update();
         draw();
+        const now = gs.current?.phase;
+        startBtn.hidden = now === 'playing';
+        startBtn.textContent = now === 'dead' ? 'RETRY' : 'START';
         raf.current = requestAnimationFrame(loop);
       }, []);
 
@@ -688,10 +713,6 @@
         if (!ac.current) ac.current = makeCtx();
         const s = gs.current;
         if (!s) return;
-        if (s.phase === 'idle') {
-          s.phase = 'playing';
-          setPhase('playing');
-        }
         if (s.phase !== 'playing') return;
         const p = s.p;
         if (p.dead) return;
@@ -714,47 +735,66 @@
         const s = gs.current;
         if (!s || s.phase !== 'playing') return;
         const p = s.p;
-        if (p.dead || !p.onGround) return;
+        if (p.dead) return;
+        if (!p.onGround) { p.vy = Math.max(p.vy, 12); p.slide = true; return; } // dive, then slide
         p.duck = true;
         p.duckT = DUCK_FRAMES;
       }
 
-      function doRestart() {
+      function startRun() {
         initGame();
-        const s = gs.current;
-        s.phase = 'idle';
-        setPhase('idle');
+        gs.current.phase = 'playing';
+        setPhase('playing');
         setScore(0);
       }
 
       // Keyboard
       useEffect(() => {
         const onKey = (e) => {
-          if (['Space','ArrowUp','KeyW'].includes(e.code)) { e.preventDefault(); doJump(); }
+          if (e.repeat) return;
+          if (['Space','ArrowUp','KeyW'].includes(e.code)) { e.preventDefault(); if (phase === 'idle') startRun(); else doJump(); }
           if (['ArrowDown','KeyS'].includes(e.code)) { e.preventDefault(); doDuck(); }
-          if (e.code === 'KeyR' && phase === 'dead') doRestart();
+          if (e.code === 'KeyR' && phase === 'dead') startRun();
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
       }, [phase]);
 
       // Touch
-      const onTouchStart = useCallback((e) => {
-        e.preventDefault();
-        touchY0.current = e.touches[0].clientY;
-        doJump();
-      }, []);
-
-      const onTouchEnd = useCallback((e) => {
-        e.preventDefault();
-        if (touchY0.current !== null) {
-          const dy = e.changedTouches[0].clientY - touchY0.current;
-          if (dy > 28) doDuck();
-          touchY0.current = null;
-        }
+      // Anywhere on the screen: tap to jump, swipe down to slide.
+      useEffect(() => {
+        startBtn.onclick = startRun;
+        const down = (e) => {
+          if (e.target.closest('button')) return;
+          touchY0.current = e.clientY;
+          doJump();
+        };
+        const move = (e) => {
+          if (touchY0.current !== null && e.clientY - touchY0.current > 24) { touchY0.current = null; doDuck(); }
+        };
+        const up = () => { touchY0.current = null; };
+        window.addEventListener('pointerdown', down);
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        return () => {
+          window.removeEventListener('pointerdown', down);
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+        };
       }, []);
 
       // Scale canvas to viewport
+      window.__game = {
+        get phase() { return { idle: 'menu', dead: 'over' }[gs.current?.phase || 'idle'] || 'playing'; },
+        get score() { return gs.current?.score || 0; },
+        get running() { return !!gs.current?.p.onGround && !gs.current.p.duck; },
+        // The next obstacle, and how many 60ths of a second until it arrives.
+        get next() {
+          const o = gs.current?.obs.find(o => !o.passed && o.x > PLAYER_X);
+          return o ? { type: o.type, in: (o.x - PLAYER_X - 11) / o.spd } : null;
+        },
+      };
+
       const scale = Math.min(window.innerWidth / GW, window.innerHeight / GH, 1);
 
       return (
@@ -763,9 +803,6 @@
             ref={canvasRef}
             width={GW}
             height={GH}
-            onClick={() => { if (phase !== 'dead') doJump(); }}
-            onTouchStart={onTouchStart}
-            onTouchEnd={onTouchEnd}
             style={{
               cursor: 'pointer',
               borderRadius: 10,
@@ -783,18 +820,6 @@
               </div>
               <div style={{ color: '#ffffff', fontSize: 26, marginBottom: 6 }}>SCORE: {score}</div>
               <div style={{ color: '#9966ff', fontSize: 18, marginBottom: 28 }}>BEST: {best}</div>
-              <button
-                onClick={doRestart}
-                style={{
-                  background: 'linear-gradient(135deg, #00ffcc 0%, #0088ff 100%)',
-                  border: 'none', borderRadius: 8, padding: '13px 36px',
-                  color: '#000033', fontWeight: 'bold', fontSize: 22,
-                  cursor: 'pointer', fontFamily: 'Courier New',
-                  boxShadow: '0 0 25px rgba(0,255,200,0.55)',
-                }}
-              >
-                ▶ PLAY AGAIN
-              </button>
               <div style={{ color: '#666688', fontSize: 14, marginTop: 14 }}>Press R to restart</div>
             </div>
           )}

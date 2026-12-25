@@ -1,75 +1,50 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-28 Pendulum Rush', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-28/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[class*="game"], [id*="game"], #root').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Start the game first
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    // Rapid clicks to toggle rope attach/detach
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+// Play the next second and a half in advance, pressing at the given steps. A soon caught orb is best, a fall is worst.
+const foresee = ({ W, H, player, attached, rope, anchors, orbs }, presses) => {
+  let { x, y, vx, vy } = player, on = anchors.find(a => a.id === attached), nearest = 1e4;
+  for (let step = 0; step < 90; step++) {
+    if (presses.includes(step)) {
+      if (on) on = null;
+      else {
+        const far = a => Math.hypot(a.x - x, a.y - y);
+        on = anchors.filter(a => far(a) < 260).sort((a, b) => far(a) - far(b))[0];
+        if (on) rope = far(on);
+      }
     }
+    vy += on ? 0.38 : 0.209;
+    if (on) {
+      const d = Math.hypot(x - on.x, y - on.y) || 0.001, nx = (x - on.x) / d, ny = (y - on.y) / d;
+      x -= nx * (d - rope) * 0.55; y -= ny * (d - rope) * 0.55;
+      const along = vx * nx + vy * ny;
+      vx -= along * nx; vy -= along * ny;
+    } else { vx *= 0.998; vy *= 0.998; }
+    x += vx; y += vy;
+    if (x < 11) { x = 11; vx = Math.abs(vx) * 0.65; }
+    if (x > W - 11) { x = W - 11; vx = -Math.abs(vx) * 0.65; }
+    if (y > H + 40) return step - 5000;
+    const gap = Math.min(...orbs.map(o => Math.hypot(o.x - x, o.y - y)));
+    if (gap < 18) return 1000 - step;
+    nearest = Math.min(nearest, gap);
+  }
+  return -nearest;
+};
 
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-03-28',
+  // Skilled play: press when that leads to an orb, or saves a fall.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const { phase, swing, score } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing' || score >= 60) break;
+      const best = plans => Math.max(...plans.map(p => foresee(swing, p)));
+      if (best([[1], [1, 14], [1, 28], [1, 42]]) > best([[], [10], [20], [30], [10, 40]]) + 15) {
+        await (mobile ? page.touchscreen.tap(width / 2, height / 2) : page.keyboard.press('Space'));
+      }
+      await page.waitForTimeout(40);
+    }
+  },
+  // Losing needs no input: the ball falls three times.
 });

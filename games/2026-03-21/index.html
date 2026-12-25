@@ -13,7 +13,13 @@
     body { font-family: Arial, sans-serif; touch-action: none; }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
     canvas { display: block; touch-action: none; cursor: crosshair; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -301,6 +307,7 @@
           const hitBottom = s.bricks.some(b => b.type === 'brick' && b.row >= s.MAXROWS);
           if (hitBottom) {
             s.phase = 'gameover';
+            localStorage.setItem('arcade.2026-03-21.best', String(Math.max(s.hi, s.score)));
             if (s.score > s.hi) {
               s.hi = s.score;
               localStorage.setItem(LS_KEY, s.hi);
@@ -488,7 +495,6 @@
           ctx.globalAlpha = pulse;
           ctx.font = `bold ${Math.floor(tf * 0.45)}px Arial`;
           ctx.fillStyle = '#88ccff'; ctx.shadowColor = '#88ccff'; ctx.shadowBlur = 20;
-          ctx.fillText('Tap / Click to Play', W / 2, H * 0.68);
           ctx.globalAlpha = 1;
         }
 
@@ -509,7 +515,6 @@
           ctx.globalAlpha = pulse;
           ctx.font = `bold ${Math.floor(tf * 0.44)}px Arial`;
           ctx.fillStyle = '#88ccff'; ctx.shadowColor = '#88ccff'; ctx.shadowBlur = 18;
-          ctx.fillText('Tap / Click to Play Again', W / 2, H * 0.66);
           ctx.globalAlpha = 1;
         }
 
@@ -517,11 +522,39 @@
       }
 
       // ── Game loop ────────────────────────────────────────────────────────────
+      const startBtn = document.createElement('button');
+      startBtn.dataset.testid = 'start-btn';
+      startBtn.addEventListener('click', () => { startGame(); });
+      document.body.appendChild(startBtn);
+      // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+      let stepAt = performance.now();
+      const stepsDue = () => {
+        const now = performance.now();
+        const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+        stepAt = n === 5 ? now : stepAt + n / 0.06;
+        return n;
+      };
+      window.__game = {
+        get phase() { return { title: 'menu', gameover: 'over' }[S.current.phase] || 'playing'; },
+        get score() { return S.current.score; },
+        get ready() { return S.current.phase === 'aim'; },
+        // The middle of the lowest brick, as a share of the canvas.
+        get target() {
+          const s = S.current, low = s.bricks.filter(b => b.type === 'brick').sort((a, b) => b.row - a.row)[0];
+          if (!low) return { x: 0.5, y: 0.2 };
+          const r = brickRect(low);
+          return { x: (r.x + r.w / 2) / s.W, y: (r.y + r.h / 2) / s.H };
+        },
+        get muzzle() { return S.current.originX / S.current.W; },
+      };
+
       const loop = useCallback(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
-        update();
+        startBtn.hidden = !['title', 'gameover'].includes(S.current.phase);
+        startBtn.textContent = S.current.phase === 'gameover' ? 'RETRY' : 'START';
+        for (let n = stepsDue(); n > 0; n--) update();
         draw(ctx);
         rafRef.current = requestAnimationFrame(loop);
       }, []);
@@ -554,10 +587,6 @@
         const canvas = canvasRef.current;
         if (!canvas) return;
 
-        if (s.phase === 'title' || s.phase === 'gameover') {
-          if (type === 'up') startGame();
-          return;
-        }
         if (s.phase !== 'aim') return;
 
         const rect = canvas.getBoundingClientRect();

@@ -1,113 +1,48 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-04-07 Neon Swarm', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-04-07/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+// Steer with the mouse, or with a finger that stays on the screen.
+const pointer = async (page, mobile) => {
+  if (!mobile) return (x, y) => page.mouse.move(x, y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async (x, y) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+    down = true;
+  };
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-    expect(body.length).toBeGreaterThan(0);
-    const html = await page.content();
-    expect(html).toContain('NEON');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click starts the game from menu
-    await page.click('body');
-    await page.waitForTimeout(800);
-
-    // Game should now be active — canvas should be present
-    const count = await page.locator('canvas').count();
-    expect(count).toBeGreaterThan(0);
-
-    // Canvas should be non-trivially sized
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(100);
-    expect(box.height).toBeGreaterThan(100);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-    if (box) {
-      // Rapid mouse moves + clicks (simulates player dodging and shooting)
-      for (let i = 0; i < 12; i++) {
-        const x = box.x + box.width * (0.2 + (i % 6) * 0.12);
-        const y = box.y + box.height * 0.85;
-        await page.mouse.move(x, y);
-        await page.mouse.down();
-        await page.waitForTimeout(30);
-        await page.mouse.up();
-        await page.waitForTimeout(20);
-      }
+defineGameSuite({
+  id: '2026-04-07',
+  // Skilled play: hold fire under the lowest of the swarm, and step aside for a shot.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page);
+    const steer = await pointer(page, mobile);
+    const y = box.y + box.height * 0.9;
+    await steer(box.x + box.width / 2, y);
+    if (!mobile) await page.mouse.down();
+    const end = Date.now() + 9000;
+    while (Date.now() < end) {
+      const { phase, swarm, shots } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const clear = x => shots.every(s => s.y < 0.6 || Math.abs(s.x - x) > 0.07);
+      const target = swarm.sort((a, b) => b.y - a.y || Math.abs(a.x - 0.5) - Math.abs(b.x - 0.5)).find(e => clear(e.x));
+      if (target) await steer(box.x + target.x * box.width, y);
+      await page.waitForTimeout(60);
     }
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1200);
-
-    // Interact to start (use click for compatibility)
-    await page.click('body');
-    await page.waitForTimeout(600);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-
-    // Canvas should be visible and fit within mobile viewport
-    const canvas = page.locator('canvas');
-    const count = await canvas.count();
-    expect(count).toBeGreaterThan(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game and interact to generate score
-    await page.click('body');
-    await page.waitForTimeout(600);
-
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-    if (box) {
-      // Hold mouse down to shoot enemies
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.85);
-      await page.mouse.down();
-      await page.waitForTimeout(2000);
-      await page.mouse.up();
+    if (!mobile) await page.mouse.up();
+  },
+  // Losing: fly under every shot.
+  lose: async page => {
+    const box = await canvasBox(page);
+    const end = Date.now() + 85000;
+    while (Date.now() < end) {
+      const { phase, shots } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const next = shots.filter(s => s.y < 0.88).sort((a, b) => b.y - a.y)[0];
+      if (next) await page.mouse.move(box.x + next.x * box.width, box.y + box.height * 0.9);
+      await page.waitForTimeout(50);
     }
-
-    // Check localStorage for score key
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('neonSwarm') || k.includes('highScore') || k.includes('score') ||
-        k.includes('best') || k.includes('Hi') || k.includes('hi')
-      )
-    );
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
 });

@@ -1,68 +1,20 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-01 Neon Pairs', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-01/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-    expect(body.length).toBeGreaterThan(10);
-    // Title visible
-    const bodyText = body.toUpperCase();
-    expect(bodyText).toContain('NEON PAIRS');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body', { position: { x: 200, y: 200 } });
-    await page.waitForTimeout(500);
-    const hasReactRoot = await page.locator('#root').count();
-    expect(hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    for (let i = 0; i < 10; i++) {
-      await page.click('body', { position: { x: 150 + i * 25, y: 200 + (i % 3) * 20 } });
-      await page.waitForTimeout(80);
+defineGameSuite({
+  id: '2026-05-01',
+  // Skilled play: a perfect memory, for four pairs.
+  play: async (page, { mobile }) => {
+    for (let round = 0; round < 4; round++) {
+      await page.waitForFunction(() => !window.__game.busy, null, { timeout: 5000 });
+      const { phase, cards, found } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const pair = cards.find(id => !found.includes(id));
+      for (const i of [cards.indexOf(pair), cards.lastIndexOf(pair)]) {
+        const card = page.locator('.card-wrap').nth(i);
+        await (mobile ? card.tap() : card.click());
+        await page.waitForTimeout(250);
+      }
     }
-    await page.waitForTimeout(600);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const body = await page.textContent('body');
-    expect(body.length).toBeGreaterThan(10);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('body', { position: { x: 200, y: 200 } });
-    await page.waitForTimeout(1000);
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('Pairs')
-      )
-    );
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the clock runs out.
 });

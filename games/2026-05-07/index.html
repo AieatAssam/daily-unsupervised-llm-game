@@ -10,7 +10,13 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #0a0014; overflow: hidden; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -188,7 +194,19 @@
 
         const COLORS_BG = ['rgba(100,0,200,0.1)', 'rgba(0,100,200,0.1)'];
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { resetGame(gs.current); gs.current.phase = 'playing'; });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[gs.current.phase] || 'playing'; },
+          get score() { return gs.current.score; },
+          get ready() { return gs.current.charge >= 1; },
+          get enemies() { return gs.current.enemies.map(e => e.y / CH).filter(y => y > 0.02 && y < 0.95); }, // how far down each one is
+        };
         function draw(ts) {
+          startBtn.hidden = gs.current.phase === 'playing';
+          startBtn.textContent = gs.current.phase === 'gameover' ? 'RETRY' : 'START';
           const dt = Math.min((ts - last) / 1000, 0.05);
           last = ts;
           const s = gs.current;
@@ -206,15 +224,16 @@
               s.spawnTimer = spawnInterval;
             }
 
-            s.frameCount++;
-            if (s.frameCount % 360 === 0) {
+            s.frameCount += dt * 60;
+            if (s.frameCount >= 360) {
+              s.frameCount -= 360;
               s.level = Math.min(12, s.level + 1);
             }
 
             // Move enemies
             const toDie = [];
             s.enemies.forEach(e => {
-              e.y += e.speed;
+              e.y += e.speed * dt * 60;
               if (e.y > CH + ENEMY_R) toDie.push(e);
             });
             toDie.forEach(e => {
@@ -224,6 +243,7 @@
               s.floatTexts.push({ text: '-LIFE', x: e.x, y: CH - 40, color: '#ff3344', life: 1.2 });
               if (s.lives <= 0) {
                 s.phase = 'gameover';
+                localStorage.setItem('arcade.2026-05-07.best', String(Math.max(s.score, s.highScore)));
                 if (s.score > s.highScore) {
                   s.highScore = s.score;
                   localStorage.setItem('surgeLineHighScore', String(s.score));
@@ -318,7 +338,6 @@
           ctx.strokeRect(CW / 2 - 110, CH * 0.73, 220, 52);
           ctx.fillStyle = '#ff88ff';
           ctx.font = 'bold 22px monospace';
-          ctx.fillText('CLICK TO PLAY', CW / 2, CH * 0.73 + 35);
 
           if (s.highScore > 0) {
             ctx.shadowColor = '#ffff00';
@@ -531,7 +550,6 @@
           ctx.shadowColor = '#00ff88';
           ctx.fillStyle = '#00ff88';
           ctx.font = 'bold 21px monospace';
-          ctx.fillText('CLICK TO PLAY AGAIN', CW / 2, CH * 0.69);
 
           ctx.restore();
         }
@@ -540,34 +558,17 @@
         return () => cancelAnimationFrame(raf);
       }, []);
 
-      const onMouseMove = useCallback((e) => {
+      const aim = useCallback((e) => {
         const rect = canvasRef.current.getBoundingClientRect();
         gs.current.mouseY = (e.clientY - rect.top) * (CH / rect.height);
       }, []);
 
-      const onTouchMove = useCallback((e) => {
-        e.preventDefault();
-        const rect = canvasRef.current.getBoundingClientRect();
-        gs.current.mouseY = (e.touches[0].clientY - rect.top) * (CH / rect.height);
-      }, []);
 
-      const onClick = useCallback(() => {
+      const fire = useCallback(() => {
         const s = gs.current;
-        if (s.phase === 'start') {
-          resetGame(s);
-          s.phase = 'playing';
-        } else if (s.phase === 'playing') {
-          fireZap(s);
-        } else if (s.phase === 'gameover') {
-          resetGame(s);
-          s.phase = 'playing';
-        }
+        if (s.phase === 'playing') fireZap(s);
       }, []);
 
-      const onTouchEnd = useCallback((e) => {
-        e.preventDefault();
-        onClick();
-      }, [onClick]);
 
       return (
         <div style={{ display:'flex', justifyContent:'center', alignItems:'center', minHeight:'100vh', background:'#0a0014' }}>
@@ -576,10 +577,9 @@
             width={CW}
             height={CH}
             style={{ maxWidth:'100vw', maxHeight:'100vh', objectFit:'contain', cursor:'crosshair', touchAction:'none' }}
-            onMouseMove={onMouseMove}
-            onClick={onClick}
-            onTouchMove={onTouchMove}
-            onTouchEnd={onTouchEnd}
+            onPointerDown={aim}
+            onPointerMove={aim}
+            onPointerUp={fire}
           />
         </div>
       );

@@ -1,132 +1,24 @@
-import { test, expect } from '@playwright/test';
-import {
-  assertInputResponds,
-  assertResponsiveAfterBurst,
-  assertMobilePlayable,
-  assertPerformanceTuned,
-} from '../../scripts/playability-harness.js';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-08-11 Lane Surge', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-08-11/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
-
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    await expect(canvas).toBeVisible();
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(100);
-    expect(box.height).toBeGreaterThan(100);
-    await expect(page.locator('[data-testid="start-btn"]')).toBeVisible();
-    await expect(page.locator('[data-testid="arena"]')).toBeVisible();
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    await expect(page.locator('[data-testid="lives"]')).toBeVisible();
-  });
-
-  test('controls produce observable game-state change', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(150);
-    await page.keyboard.press('ArrowLeft');
-    await page.waitForTimeout(150);
-
-    await assertInputResponds(page, { controls: 'arrows and space', target: null });
-
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input and stays responsive', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-
-    const keys = ['ArrowLeft', 'ArrowRight', 'Space', 'ArrowRight', 'ArrowLeft'];
-    for (let i = 0; i < 40; i++) {
-      await page.keyboard.press(keys[i % keys.length]).catch(() => {});
-      await page.waitForTimeout(20);
+defineGameSuite({
+  id: '2026-08-11',
+  // Skilled play: take the nearest gem's lane unless a spike is close in it.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const danger = lane => g.spikes.some(s => s.lane === lane && s.dy > -40 && s.dy < 130);
+      const gem = g.gems.filter(o => o.dy > 0).sort((a, b) => a.dy - b.dy)[0];
+      let goal = gem && !danger(gem.lane) ? gem.lane : g.lane;
+      if (danger(goal)) goal = [0, 1, 2].find(l => !danger(l)) ?? goal;
+      if (goal !== g.lane) {
+        const left = goal < g.lane;
+        if (mobile) await page.getByTestId(left ? 'left-btn' : 'right-btn').tap();
+        else await page.keyboard.press(left ? 'ArrowLeft' : 'ArrowRight');
+      }
+      await page.waitForTimeout(40);
     }
-    await page.waitForTimeout(500);
-
-    await assertResponsiveAfterBurst(page, { controls: 'arrows and space', target: null });
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game is mobile playable at 375px', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-08-11/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await assertMobilePlayable(page, {
-      controls: 'tap',
-      buttonSelector: '[data-testid="start-btn"]',
-    });
-
-    await page.locator('[data-testid="right-btn"]').tap({ timeout: 3000 }).catch(() => {});
-    await page.waitForTimeout(200);
-
-    const buttons = page.locator('[data-testid$="-btn"]');
-    const count = await buttons.count();
-    for (let i = 0; i < count; i++) {
-      const btn = buttons.nth(i);
-      if (!(await btn.isVisible().catch(() => false))) continue;
-      const box = await btn.boundingBox();
-      if (!box) continue;
-      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(40);
-    }
-
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.evaluate((key) => {
-      localStorage.setItem(key, '0');
-    }, 'laneSurgeHighScore');
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(4000);
-
-    const val = await page.evaluate((key) => localStorage.getItem(key), 'laneSurgeHighScore');
-    expect(val).not.toBeNull();
-    expect(parseInt(val)).toBeGreaterThanOrEqual(0);
-  });
-
-  test('game is performance tuned during play', async ({ page }) => {
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-
-    const keys = ['ArrowLeft', 'ArrowRight', 'Space'];
-    for (let i = 0; i < 8; i++) {
-      await page.keyboard.press(keys[i % keys.length]).catch(() => {});
-      await page.waitForTimeout(30);
-    }
-
-    await assertPerformanceTuned(page, { minFps: 30 });
-  });
+  },
+  // Losing needs no input: standing still runs into three spikes.
 });

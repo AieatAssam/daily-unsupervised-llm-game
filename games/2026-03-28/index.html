@@ -12,7 +12,13 @@
     body { background: #0a0015; overflow: hidden; }
     #root { width: 100vw; height: 100vh; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
   <script>
     // Initialize localStorage synchronously before React/Babel loads
     try {
@@ -166,11 +172,7 @@
           try { getAudio().resume(); } catch(e) {}
           const g = gRef.current;
 
-          if (!g || g.phase === 'start' || g.phase === 'over') {
-            gRef.current = makeGame();
-            return;
-          }
-          if (g.phase !== 'playing') return;
+          if (!g || g.phase !== 'playing') return;
 
           const p = g.player;
 
@@ -201,7 +203,9 @@
         window.addEventListener('keydown', e => {
           if (e.code === 'Space' || e.code === 'Enter') {
             e.preventDefault();
-            onInteract(canvas.width/2, canvas.height/2);
+            if (e.repeat) return;
+            if (gRef.current?.phase === 'playing') onInteract(canvas.width/2, canvas.height/2);
+            else gRef.current = makeGame();
           }
         });
 
@@ -226,6 +230,7 @@
             g.highScore = g.score;
             localStorage.setItem('pendulumRush_highScore', String(g.score));
           }
+          localStorage.setItem('arcade.2026-03-28.best', String(g.highScore));
           playTone(100, 'sawtooth', 1.2, 0.4);
         }
 
@@ -261,7 +266,6 @@
           ctx.font = 'bold 22px "Courier New", monospace';
           drawGlow(ctx, '#00ffff', 18);
           ctx.fillStyle = '#00ffff';
-          ctx.fillText('[ CLICK / TAP / SPACE TO START ]', 0, 0);
           ctx.restore();
 
           const hs = parseInt(localStorage.getItem('pendulumRush_highScore')||'0');
@@ -323,7 +327,6 @@
           ctx.font = 'bold 19px "Courier New", monospace';
           drawGlow(ctx, '#00ffff', 14);
           ctx.fillStyle = '#00ffff';
-          ctx.fillText('[ CLICK TO PLAY AGAIN ]', 0, 0);
           ctx.restore();
           ctx.restore();
         }
@@ -385,7 +388,30 @@
         }
 
         // ── Main loop ──────────────────────────────────────────
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { gRef.current = makeGame(); });
+        document.body.appendChild(startBtn);
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
+        window.__game = {
+          get phase() { return { playing: 'playing', over: 'over' }[gRef.current?.phase] || 'menu'; },
+          get score() { return gRef.current?.score || 0; },
+          get swing() {
+            const g = gRef.current;
+            return g && { W: g.W, H: g.H, player: { ...g.player }, attached: g.attachId, rope: g.ropeLen,
+              anchors: g.anchors.map(a => ({ id: a.id, x: a.x, y: a.y })), orbs: g.orbs.map(o => ({ x: o.x, y: o.y })) };
+          },
+        };
         function loop(timestamp) {
+          startBtn.hidden = gRef.current?.phase === 'playing';
+          startBtn.textContent = gRef.current?.phase === 'over' ? 'RETRY' : 'START';
           raf = requestAnimationFrame(loop);
           const g = gRef.current;
           const W = canvas.width, H = canvas.height;
@@ -412,11 +438,12 @@
           }
 
           // ── Physics tick ─────────────────────────────────────
+          const p = g.player;
+          for (let n = stepsDue(); n > 0 && g.phase === 'playing'; n--) {
           g.frame++;
           g.W = W; g.H = H;
           // Persist high score every frame so tests can detect it
           localStorage.setItem('pendulumRush_highScore', String(g.highScore));
-          const p = g.player;
 
           // Level up
           if (g.score >= g.level * 180) g.level++;
@@ -505,6 +532,8 @@
           }
           g.particles = g.particles.filter(pt => pt.life > 0);
 
+          }
+
           // ── Render ───────────────────────────────────────────
 
           // Anchors
@@ -579,7 +608,7 @@
             ctx.globalAlpha = Math.max(0, pt.life);
             drawGlow(ctx, pt.col, 10);
             ctx.fillStyle = pt.col;
-            ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.size*pt.life, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(pt.x, pt.y, Math.max(0, pt.size*pt.life), 0, Math.PI*2); ctx.fill();
             ctx.restore();
           }
 

@@ -13,7 +13,8 @@
     #root { width: 100%; height: 100%; display: flex; flex-direction: column; }
     @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.35} }
     @keyframes slideIn { from{transform:translate(-50%,-50%) scale(0.5);opacity:0} to{transform:translate(-50%,-50%) scale(1);opacity:1} }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
 <div id="root"></div>
@@ -132,6 +133,7 @@ function App() {
   const canvasRef = useRef(null);
   const gsRef = useRef(null);           // mutable game state (no re-render)
   const keysRef = useRef(new Set());
+  const tapRef = useRef(null); // the last key pressed, so that a quick tap always moves one cell
   const lastMoveRef = useRef(0);
   const rafRef = useRef(null);
 
@@ -173,10 +175,13 @@ function App() {
   useEffect(() => {
     const onDown = (e) => {
       keysRef.current.add(e.key);
+      if (!e.repeat) tapRef.current = e.key;
       if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
       const gs = gsRef.current;
       if (!gs || gs.phase !== 'playing') {
-        if ([' ','Enter','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','w','a','s','d'].includes(e.key)) {
+        // A direction still held must not skip the result.
+        if ([' ','Enter'].includes(e.key) && !e.repeat) {
+          e.preventDefault();
           startGame();
         }
       }
@@ -204,13 +209,14 @@ function App() {
     window.addEventListener('resize', resize);
 
     // Touch: tap to start game (D-pad buttons handle in-game movement)
-    const onTouchStart = () => {};
-    const onTouchEnd = (e) => {
-      const gs = gsRef.current;
-      if (!gs || gs.phase !== 'playing') { startGame(); return; }
+    // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+    let stepAt = performance.now();
+    const stepsDue = () => {
+      const now = performance.now();
+      const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+      stepAt = n === 5 ? now : stepAt + n / 0.06;
+      return n;
     };
-    document.addEventListener('touchstart', onTouchStart, { passive: true });
-    document.addEventListener('touchend', onTouchEnd);
 
     // ── RAF loop ──
 
@@ -236,7 +242,7 @@ function App() {
 
         // ── Player movement (throttled) ──
         if (now - lastMoveRef.current > MOVE_MS && !gs.dying) {
-          const keys = keysRef.current;
+          const keys = { has: k => keysRef.current.has(k) || tapRef.current === k };
           let dr = 0, dc = 0;
           if      (keys.has('ArrowUp')    || keys.has('w') || keys.has('W')) dr = -1;
           else if (keys.has('ArrowDown')  || keys.has('s') || keys.has('S')) dr =  1;
@@ -245,6 +251,7 @@ function App() {
 
           if (dr !== 0 || dc !== 0) {
             lastMoveRef.current = now;
+            tapRef.current = null;
             const nr = gs.playerR + dr, nc = gs.playerC + dc;
 
             if (nr >= 0 && nr < ROWS && nc >= 0 && nc < COLS) {
@@ -318,6 +325,7 @@ function App() {
         }
 
         // ── Enemy movement & collision ──
+        for (let n = stepsDue(); n > 0 && gs.phase === 'playing'; n--) {
         for (const e of gs.enemies) {
           e.x += e.vx;
           e.y += e.vy;
@@ -361,6 +369,7 @@ function App() {
               gs.phase = 'gameover';
               const hs = Math.max(gs.score, +(localStorage.getItem('gridSiegeHS') || 0));
               localStorage.setItem('gridSiegeHS', String(hs));
+              localStorage.setItem('arcade.2026-04-10.best', String(hs));
               setUi(u => ({ ...u, phase: 'gameover', score: gs.score, highScore: hs }));
             }
           }
@@ -387,6 +396,7 @@ function App() {
         if (gs.dying) {
           gs.dyingTimer--;
           if (gs.dyingTimer <= 0) gs.dying = false;
+        }
         }
       }
 
@@ -495,7 +505,7 @@ function App() {
         ctx.shadowColor = `rgb(${p.r},${p.g},${p.b})`;
         ctx.shadowBlur = 8;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (0.4 + p.life * 0.6), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, Math.max(0, p.size * (0.4 + p.life * 0.6)), 0, Math.PI * 2);
         ctx.fillStyle = `rgb(${p.r},${p.g},${p.b})`;
         ctx.fill();
         ctx.restore();
@@ -506,13 +516,11 @@ function App() {
     return () => {
       cancelAnimationFrame(rafRef.current);
       window.removeEventListener('resize', resize);
-      document.removeEventListener('touchstart', onTouchStart);
-      document.removeEventListener('touchend', onTouchEnd);
     };
   }, []);
 
   // D-pad helpers
-  const addKey = (k, e) => { e.preventDefault(); keysRef.current.add(k); };
+  const addKey = (k, e) => { e.preventDefault(); keysRef.current.add(k); tapRef.current = k; };
   const delKey = (k) => keysRef.current.delete(k);
   const btnS = {
     width: 46, height: 46, borderRadius: 8,
@@ -524,6 +532,12 @@ function App() {
 
   // Progress bar width
   const pctBarW = Math.min(ui.pct / 75 * 100, 100);
+
+  window.__game = {
+    get phase() { return { start: 'menu', gameover: 'over' }[gsRef.current?.phase || 'start'] || 'playing'; },
+    get score() { return gsRef.current?.score || 0; },
+    get at() { const gs = gsRef.current; return gs && { row: gs.playerR, col: gs.playerC, trail: gs.trail.length, stuck: gs.dying || gs.frozen }; },
+  };
 
   return (
     <div style={{ display:'flex', flexDirection:'column', alignItems:'center',
@@ -561,9 +575,9 @@ function App() {
 
         {/* Start screen */}
         {ui.phase === 'start' && (
-          <div onClick={startGame} style={{ position:'absolute', inset:0,
+          <div style={{ position:'absolute', inset:0,
                display:'flex', flexDirection:'column', alignItems:'center',
-               justifyContent:'center', background:'rgba(3,3,14,0.88)', cursor:'pointer' }}>
+               justifyContent:'center', background:'rgba(3,3,14,0.88)' }}>
             <div style={{ fontSize:'clamp(26px,6vw,54px)', fontWeight:'bold',
                           color:'#00f5ff', fontFamily:'monospace',
                           textShadow:'0 0 30px #00f5ff, 0 0 60px #00a8ff',
@@ -580,17 +594,19 @@ function App() {
                           fontFamily:'monospace', marginBottom:22 }}>
               Arrow Keys / WASD to move · D-pad buttons on mobile
             </div>
-            <div style={{ fontSize:'clamp(14px,2.5vw,20px)', color:'#ff79c6',
-                          fontFamily:'monospace', animation:'pulse 1.2s infinite',
-                          textShadow:'0 0 12px #ff79c6' }}>▶ Click or Press Any Key</div>
+            <button data-testid="start-btn" onClick={startGame} style={{ padding:'10px 30px', background:'transparent',
+                          border:'1px solid #ff79c6', borderRadius:6, cursor:'pointer',
+                          fontSize:'clamp(14px,2.5vw,20px)', color:'#ff79c6',
+                          fontFamily:'monospace',
+                          textShadow:'0 0 12px #ff79c6' }}>▶ PLAY</button>
           </div>
         )}
 
         {/* Game over screen */}
         {ui.phase === 'gameover' && (
-          <div onClick={startGame} style={{ position:'absolute', inset:0,
+          <div style={{ position:'absolute', inset:0,
                display:'flex', flexDirection:'column', alignItems:'center',
-               justifyContent:'center', background:'rgba(3,3,14,0.88)', cursor:'pointer' }}>
+               justifyContent:'center', background:'rgba(3,3,14,0.88)' }}>
             <div style={{ fontSize:'clamp(30px,7vw,56px)', fontWeight:'bold',
                           color:'#ff5555', fontFamily:'monospace',
                           textShadow:'0 0 30px #ff5555', marginBottom:16 }}>GAME OVER</div>
@@ -601,8 +617,10 @@ function App() {
                             fontFamily:'monospace', marginBottom:10 }}>✨ New High Score!</div>}
             <div style={{ fontSize:'clamp(12px,2vw,16px)', color:'#888',
                           fontFamily:'monospace', marginBottom:26 }}>Best: {ui.highScore}</div>
-            <div style={{ fontSize:'clamp(14px,2.5vw,20px)', color:'#ff79c6',
-                          fontFamily:'monospace', animation:'pulse 1.2s infinite' }}>▶ Click to Play Again</div>
+            <button data-testid="start-btn" onClick={startGame} style={{ padding:'10px 30px', background:'transparent',
+                          border:'1px solid #ff79c6', borderRadius:6, cursor:'pointer',
+                          fontSize:'clamp(14px,2.5vw,20px)', color:'#ff79c6',
+                          fontFamily:'monospace' }}>▶ PLAY AGAIN</button>
           </div>
         )}
 
@@ -623,19 +641,19 @@ function App() {
       {/* ── Mobile D-pad ── */}
       <div style={{ display:'flex', flexDirection:'column', alignItems:'center',
                     gap:3, padding:'6px 8px', background:'rgba(0,0,0,0.45)' }}>
-        <button style={btnS}
+        <button style={btnS} data-testid="ArrowUp"
           onPointerDown={e => addKey('ArrowUp', e)} onPointerUp={() => delKey('ArrowUp')}
           onPointerLeave={() => delKey('ArrowUp')}>▲</button>
         <div style={{ display:'flex', gap:3 }}>
-          <button style={btnS}
+          <button style={btnS} data-testid="ArrowLeft"
             onPointerDown={e => addKey('ArrowLeft', e)} onPointerUp={() => delKey('ArrowLeft')}
             onPointerLeave={() => delKey('ArrowLeft')}>◀</button>
           <div style={{ ...btnS, background:'transparent', border:'none' }} />
-          <button style={btnS}
+          <button style={btnS} data-testid="ArrowRight"
             onPointerDown={e => addKey('ArrowRight', e)} onPointerUp={() => delKey('ArrowRight')}
             onPointerLeave={() => delKey('ArrowRight')}>▶</button>
         </div>
-        <button style={btnS}
+        <button style={btnS} data-testid="ArrowDown"
           onPointerDown={e => addKey('ArrowDown', e)} onPointerUp={() => delKey('ArrowDown')}
           onPointerLeave={() => delKey('ArrowDown')}>▼</button>
       </div>

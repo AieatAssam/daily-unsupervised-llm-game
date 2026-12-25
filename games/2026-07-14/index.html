@@ -22,6 +22,7 @@
   }
   #root { width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; }
   canvas { display: block; touch-action: none; }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -258,7 +259,8 @@ function App() {
     const state = stateRef.current;
     if (!state || !state.running) return;
 
-    const dt = 16; // fixed ~60fps
+    const dt = Math.min(ts - (state.lastTs ?? ts - 16), 100);
+    state.lastTs = ts;
     const w = canvas.width, h = canvas.height;
     W.current = w; H.current = h;
 
@@ -282,7 +284,7 @@ function App() {
     const growRate = 0.025 + t * 0.0005;
     state.orbs.forEach(orb => {
       if (!orb.alive) return;
-      orb.r += growRate;
+      orb.r += growRate * dt / 16;
       orb.phase += 0.04;
       if (orb.r >= MAX_RADIUS) {
         // supernova!
@@ -291,6 +293,7 @@ function App() {
         setPhase('dead');
         const hi = Math.max(parseInt(localStorage.getItem('novapop-hi') || '0'), state.score);
         localStorage.setItem('novapop-hi', hi);
+        localStorage.setItem('arcade.2026-07-14.best', String(hi));
         setHiScore(hi);
         setScore(state.score);
         return;
@@ -498,12 +501,17 @@ function App() {
     handleClick(cx, cy);
   }
 
+  window.__game = {
+    phase: phase === 'playing' ? 'playing' : phase === 'dead' ? 'over' : 'menu',
+    score,
+    get orbs() { return (stateRef.current?.orbs || []).filter(o => o.alive).map(o => ({ x: o.x, y: o.y, r: o.r })); },
+  };
+
   return (
     <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
       <canvas
         ref={canvasRef}
-        onClick={phase === 'playing' ? onCanvasClick : undefined}
-        onTouchStart={phase === 'playing' ? onCanvasTouch : undefined}
+        onPointerDown={phase === 'playing' ? onCanvasClick : undefined}
         style={{ position: 'absolute', top: 0, left: 0 }}
       />
 
@@ -557,7 +565,7 @@ function App() {
               BEST: {hiScore.toLocaleString()}
             </div>
           )}
-          <button onClick={startGame} style={{
+          <button data-testid="start-btn" onClick={startGame} style={{
             background: 'linear-gradient(135deg, #ff2d78, #bf5fff)',
             border: 'none', borderRadius: 40, color: '#fff',
             fontSize: 'clamp(16px, 3vw, 22px)', fontWeight: 'bold',
@@ -597,7 +605,7 @@ function App() {
           <div style={{ color: '#bf5fff', fontSize: 15, marginBottom: 40, textShadow: '0 0 10px #bf5fff' }}>
             BEST: {hiScore.toLocaleString()}
           </div>
-          <button onClick={startGame} style={{
+          <button data-testid="start-btn" onClick={startGame} style={{
             background: 'linear-gradient(135deg, #ff2d78, #bf5fff)',
             border: 'none', borderRadius: 40, color: '#fff',
             fontSize: 'clamp(16px, 3vw, 22px)', fontWeight: 'bold',

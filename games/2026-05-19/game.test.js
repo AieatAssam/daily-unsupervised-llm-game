@@ -1,94 +1,30 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-19 Trail Blaze', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-19/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
+const KEYS = { '0,-1': 'ArrowUp', '0,1': 'ArrowDown', '-1,0': 'ArrowLeft', '1,0': 'ArrowRight' };
 
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-    expect(body.length).toBeGreaterThan(0);
-    // Start screen should be visible
-    const hasTitle = body.includes('TRAIL BLAZE') || body.includes('Trail Blaze');
-    expect(hasTitle).toBeTruthy();
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click PLAY button to start
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    await playBtn.click();
-    await page.waitForTimeout(800);
-
-    // Game canvas should be present and visible
-    const canvas = page.locator('canvas');
-    expect(await canvas.count()).toBeGreaterThan(0);
-
-    // Press arrow key to steer
-    await page.keyboard.press('ArrowUp');
-    await page.waitForTimeout(300);
-
-    // Verify game is still running (no error overlay)
-    const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    await playBtn.click();
-    await page.waitForTimeout(500);
-
-    for (let i = 0; i < 10; i++) {
-      const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-      await page.keyboard.press(keys[i % 4]);
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-05-19',
+  // Skilled play: turn to the side with more room before hitting anything.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page);
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const { phase, bike } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      if (bike) {
+        const [dx, dy] = bike.dir;
+        const ahead = bike.room.find(r => r.dir[0] === dx && r.dir[1] === dy).free;
+        const side = bike.room.filter(r => (r.dir[0] !== 0) !== (dx !== 0)).sort((a, b) => b.free - a.free)[0];
+        if (ahead < 4 && side.free > ahead) {
+          const [sx, sy] = side.dir;
+          if (mobile) await page.touchscreen.tap(box.x + (bike.x + sx * 0.04) * box.width, box.y + (bike.y + sy * 0.05) * box.height);
+          else await page.keyboard.press(KEYS[`${sx},${sy}`]);
+        }
+      }
+      await page.waitForTimeout(90);
     }
-
-    const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-
-    // Click start button (use click for compatibility across viewport modes)
-    await page.click('button');
-    await page.waitForTimeout(500);
-
-    // Click the canvas to steer
-    await page.click('canvas');
-    await page.waitForTimeout(300);
-
-    const errors = [];
-    page.on('pageerror', e => errors.push(e.message));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    await playBtn.click();
-    await page.waitForTimeout(1500);
-
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('High') || k.includes('high') || k.includes('score') || k.includes('best')
-      )
-    );
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the bike runs into a wall three times.
 });

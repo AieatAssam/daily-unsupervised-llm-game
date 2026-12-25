@@ -42,7 +42,8 @@
       font-size:clamp(17px,4vw,25px);font-weight:700;color:#ffff00;
       text-shadow:0 0 20px #ffff00;letter-spacing:3px;pointer-events:none;
       z-index:5;text-transform:uppercase;white-space:nowrap}
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
 <div id="root"></div>
@@ -108,12 +109,17 @@ function mkGem(W, H) {
   };
 }
 
-function mkVoid(W, H, lv) {
+function mkVoid(W, H, lv, away) {
   const spd = 0.44 + lv*0.16;
   const a = Math.random()*Math.PI*2;
+  // Never on top of the swarm.
+  let x, y, tries = 0;
+  do {
+    x = 110 + Math.random()*(W-220);
+    y = 110 + Math.random()*(H-220);
+  } while (Math.hypot(x-away.x, y-away.y) < 190 && ++tries < 40);
   return {
-    x:  110 + Math.random()*(W-220),
-    y:  110 + Math.random()*(H-220),
+    x, y,
     vx: Math.cos(a)*spd,
     vy: Math.sin(a)*spd,
     r:  26 + Math.min(lv*2.5, 22),
@@ -149,7 +155,7 @@ function Game() {
       phase:    'playing',
       particles: Array.from({length:MAX_P}, ()=>mkParticle(cx,cy)),
       gems:      Array.from({length:5},    ()=>mkGem(W,H)),
-      voids:     [mkVoid(W,H,1)],
+      voids:     [mkVoid(W,H,1,{x:cx, y:cy})],
       cursor:    {x:cx, y:cy},
       score:0, level:1, combo:0, comboTtl:0,
       gemsGot:0, gemsNeed:5,
@@ -175,14 +181,29 @@ function Game() {
     const onTS = e => { e.preventDefault(); setPos(e.touches[0].clientX, e.touches[0].clientY); };
 
     // Click / tap to start or restart
-    const onAny = ()=>{ if (!gsRef.current || gsRef.current.phase!=='playing') startGame(); };
     cv.addEventListener('mousemove', onMM);
     cv.addEventListener('touchmove', onTM, {passive:false});
     cv.addEventListener('touchstart', onTS, {passive:false});
-    cv.addEventListener('click', onAny);
-    cv.addEventListener('touchend', e=>{e.preventDefault();onAny();}, {passive:false});
 
     let bgT = 0;
+    // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+    let stepAt = performance.now();
+    const stepsDue = () => {
+      const now = performance.now();
+      const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+      stepAt = n === 5 ? now : stepAt + n / 0.06;
+      return n;
+    };
+    window.__game = {
+      get phase() { return ({ gameover: 'over' }[gsRef.current?.phase] || gsRef.current?.phase || 'menu'); },
+      get score() { return gsRef.current?.score || 0; },
+      get gems() { return (gsRef.current?.gems || []).filter(g => !g.dead).map(g => ({ x: g.x, y: g.y })); },
+      get voids() { return (gsRef.current?.voids || []).map(v => ({ x: v.x, y: v.y, r: v.r })); },
+      get swarm() {
+        const p = gsRef.current?.particles || [];
+        return { x: p.reduce((sum, q) => sum + q.x, 0) / p.length, y: p.reduce((sum, q) => sum + q.y, 0) / p.length };
+      },
+    };
     const loop = ()=>{
       rafRef.current = requestAnimationFrame(loop);
       const W = cv.width, H = cv.height;
@@ -190,7 +211,9 @@ function Game() {
       drawBg(ctx, W, H, bgT);
       const gs = gsRef.current;
       if (!gs || gs.phase !== 'playing') return;
-      gameTick(gs, W, H, ctx, audioRef, setUi);
+      const due = stepsDue();
+      if (due === 0) drawGame(ctx, gs);
+      for (let n = due; n > 0 && gs.phase === 'playing'; n--) gameTick(gs, W, H, ctx, audioRef, setUi, n === 1);
     };
     rafRef.current = requestAnimationFrame(loop);
 
@@ -200,7 +223,6 @@ function Game() {
       cv.removeEventListener('mousemove', onMM);
       cv.removeEventListener('touchmove', onTM);
       cv.removeEventListener('touchstart', onTS);
-      cv.removeEventListener('click', onAny);
     };
   }, [startGame]);
 
@@ -241,7 +263,7 @@ function Game() {
         <div className="panel" onClick={e=>e.stopPropagation()}>
           <div className="game-title">SWARM RUSH</div>
           <div className="tagline">Guide your neon swarm · collect gems · survive</div>
-          <button className="btn" onClick={startGame}>▶ PLAY</button>
+          <button className="btn" data-testid="start-btn" onClick={startGame}>▶ PLAY</button>
           <div className="instr">
             Move mouse or drag to guide your particle swarm<br/>
             Engulf glowing gems for combo-multiplied points<br/>
@@ -267,7 +289,7 @@ function Game() {
           </div>
           <div className="stat-line">Level Reached: {level}</div>
           <div className="stat-line">Best: {highScore.toLocaleString()}</div>
-          <button className="btn" style={{marginTop:18}} onClick={startGame}>↺ TRY AGAIN</button>
+          <button className="btn" data-testid="start-btn" style={{marginTop:18}} onClick={startGame}>↺ TRY AGAIN</button>
           <div className="instr">Click anywhere to retry</div>
         </div>
       </div>
@@ -296,7 +318,15 @@ function drawBg(ctx, W, H, t) {
 }
 
 // ── Main game tick ───────────────────────────────────────────────────────────
-function gameTick(gs, W, H, ctx, audioRef, setUi) {
+function drawGame(ctx, gs) {
+  drawGems(ctx, gs.gems);
+  drawVoids(ctx, gs.voids);
+  drawParticles(ctx, gs.particles);
+  drawCursor(ctx, gs.cursor);
+  drawFX(ctx, gs.fx);
+}
+
+function gameTick(gs, W, H, ctx, audioRef, setUi, last) { // `last`: draw this one
   const audio = audioRef.current;
   gs.tick = (gs.tick||0) + 1;
 
@@ -459,7 +489,7 @@ function gameTick(gs, W, H, ctx, audioRef, setUi) {
 
     // Add void if under cap
     const voidMax = Math.min(1+Math.floor(gs.level/2), 5);
-    while (gs.voids.length < voidMax) gs.voids.push(mkVoid(W, H, gs.level));
+    while (gs.voids.length < voidMax) gs.voids.push(mkVoid(W, H, gs.level, cursor));
 
     // Speed up existing voids
     gs.voids.forEach(v=>{
@@ -482,16 +512,12 @@ function gameTick(gs, W, H, ctx, audioRef, setUi) {
   });
 
   // ── Draw frame ───────────────────────────────────────────────────────────
-  if (gs.flashTtl > 0) {
+  if (last && gs.flashTtl > 0) {
     ctx.fillStyle = `rgba(255,255,80,${(gs.flashTtl/75)*0.1})`;
     ctx.fillRect(0,0,W,H);
   }
 
-  drawGems(ctx, gs.gems);
-  drawVoids(ctx, gs.voids);
-  drawParticles(ctx, particles);
-  drawCursor(ctx, cursor);
-  drawFX(ctx, gs.fx);
+  if (last) drawGame(ctx, gs);
 
   // ── React state sync (every 5 frames to avoid excessive renders) ──────
   if (gs.tick%5===0 || particles.length===0) {
@@ -510,6 +536,7 @@ function gameTick(gs, W, H, ctx, audioRef, setUi) {
     audio?.over();
     const hs = Math.max(gs.score, parseInt(localStorage.getItem(KEY)||'0'));
     localStorage.setItem(KEY, hs.toString());
+    localStorage.setItem('arcade.2026-04-08.best', hs.toString());
     setUi(u=>({...u, phase:'gameover', score:gs.score, highScore:hs, level:gs.level}));
   }
 }

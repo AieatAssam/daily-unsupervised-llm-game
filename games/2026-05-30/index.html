@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #04000e; overflow: hidden; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -79,7 +85,7 @@
           power: 0, powerDir: 1,
           score: 0, combo: 0,
           lives: 3, round: 1,
-          gameOver: false,
+          started: false, gameOver: false,
           highScore: parseInt(localStorage.getItem('neonStrike_hi') || '0'),
           settling: false,
           bgAngle: 0,
@@ -92,7 +98,18 @@
         const canvas = canvasRef.current;
         let last = 0;
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { gs.current = initState(); gs.current.started = true; });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { const g = gs.current; return !g.started ? 'menu' : g.gameOver ? 'over' : 'playing'; },
+          get score() { return gs.current.score; },
+          get ready() { const g = gs.current; return g.phase === 'idle' && !g.settling; },
+        };
         const loop = (ts) => {
+          startBtn.hidden = gs.current.started && !gs.current.gameOver;
+          startBtn.textContent = gs.current.gameOver ? 'PLAY AGAIN' : 'START';
           const dt = Math.min((ts - last) / 1000, 0.033);
           last = ts;
           update(dt);
@@ -161,6 +178,7 @@
         if (g.score > g.highScore) {
           g.highScore = g.score;
           localStorage.setItem('neonStrike_hi', String(g.score));
+          localStorage.setItem('arcade.2026-05-30.best', String(g.score));
         }
 
         if (g.lives <= 0) {
@@ -362,7 +380,7 @@
           ctx.fillStyle = '#cc44ff';
           ctx.shadowBlur = 8; ctx.shadowColor = '#cc44ff';
           ctx.beginPath();
-          ctx.arc(p.x, p.y, BALL_R * 0.6 * p.life, 0, Math.PI*2);
+          ctx.arc(p.x, p.y, Math.max(0, BALL_R * 0.6 * p.life), 0, Math.PI*2);
           ctx.fill();
           ctx.restore();
         });
@@ -418,7 +436,7 @@
           ctx.globalAlpha = p.life;
           ctx.fillStyle = p.color;
           ctx.shadowBlur = 12; ctx.shadowColor = p.glow;
-          ctx.beginPath(); ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2); ctx.fill();
+          ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0, p.size * p.life), 0, Math.PI*2); ctx.fill();
           ctx.restore();
         });
 
@@ -493,7 +511,7 @@
         }
 
         // Bottom instruction
-        if ((g.phase === 'idle') && !g.gameOver) {
+        if ((g.phase === 'idle') && g.started && !g.gameOver) {
           ctx.fillStyle = 'rgba(0,0,0,0.7)';
           ctx.fillRect(0, CH-44, CW, 44);
           ctx.fillStyle = 'rgba(0,255,200,0.8)'; ctx.font = '14px Courier New';
@@ -530,7 +548,6 @@
           ctx.textAlign = 'center';
           const pulse = 0.6 + 0.4 * Math.sin(Date.now() * 0.003);
           ctx.globalAlpha = pulse;
-          ctx.fillText('▶  Click / Tap to Play Again', CW/2, CH/2 + 115);
           ctx.globalAlpha = 1;
         }
       };
@@ -544,11 +561,7 @@
       const handleDown = useCallback((clientX) => {
         const g = gs.current;
         if (!g) return;
-        if (g.gameOver) {
-          gs.current = initState();
-          return;
-        }
-        if (g.phase === 'idle') {
+        if (g.started && !g.gameOver && g.phase === 'idle') {
           const x = getCanvasX(clientX);
           g.aimX = Math.max(LANE_L + BALL_R, Math.min(LANE_R - BALL_R, x));
           g.ball.x = g.aimX;
@@ -584,13 +597,11 @@
             ref={canvasRef}
             width={CW} height={CH}
             style={{ maxWidth:'100%', maxHeight:'100%', objectFit:'contain', cursor:'crosshair', touchAction:'none' }}
-            onMouseDown={e => handleDown(e.clientX)}
-            onMouseMove={e => handleMove(e.clientX)}
-            onMouseUp={handleUp}
-            onMouseLeave={handleUp}
-            onTouchStart={e => { e.preventDefault(); handleDown(e.touches[0].clientX); }}
-            onTouchMove={e => { e.preventDefault(); handleMove(e.touches[0].clientX); }}
-            onTouchEnd={e => { e.preventDefault(); handleUp(); }}
+            onPointerDown={e => handleDown(e.clientX)}
+            onPointerMove={e => handleMove(e.clientX)}
+            onPointerUp={handleUp}
+            onPointerLeave={handleUp}
+            onPointerCancel={handleUp}
           />
         </div>
       );

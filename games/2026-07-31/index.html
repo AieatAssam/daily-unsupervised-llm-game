@@ -24,6 +24,12 @@ canvas {
   display: block;
   cursor: crosshair;
 }
+  [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -180,7 +186,7 @@ function Game() {
     }
 
     function save() {
-      if (score > hi) { hi = score; localStorage.setItem('neonangler_hs', String(hi)); }
+      if (score > hi) { hi = score; localStorage.setItem('neonangler_hs', String(hi)); localStorage.setItem('arcade.2026-07-31.best', String(hi)); }
     }
 
     function initGame() {
@@ -363,12 +369,14 @@ function Game() {
         biteT -= dt;
         lureY = castY + Math.sin(t*16)*9;
         if(biteT <= 0) {
-          sound('miss');
+          // Leaving a zapper alone is the right move, so it costs nothing.
+          const letGo = biting && biting.type.danger;
+          if(!letGo) sound('miss');
           spark(lureX,WATER_Y,'#ff2200',10,4);
           if(biting){ biting.state='swim'; biting.vx=biting.type.spd*(Math.random()<0.5?1:-1); }
-          biting=null; combo=0;
-          addPop('MISSED!', lureX, WATER_Y-32, '#ff3300');
-          lives--;
+          biting=null;
+          if(!letGo){ combo=0; addPop('MISSED!', lureX, WATER_Y-32, '#ff3300'); }
+          if(!letGo) lives--;
           if(lives<=0){ doGameOver(); return; }
           phase='IDLE'; lureX=ROD_X; lureY=ROD_Y;
         }
@@ -717,10 +725,22 @@ function Game() {
     }
 
     // ── Main loop ──────────────────────────────────────────
+    const startBtn = document.createElement('button');
+    startBtn.dataset.testid = 'start-btn';
+    startBtn.addEventListener('click', () => { initGame(); });
+    document.body.appendChild(startBtn);
     let raf, lastT=0;
     function loop(ts) {
       const dt = Math.min((ts-lastT)/1000, 0.05); lastT=ts;
       t+=dt; waveOff+=dt*0.85;
+  const gamePhase = phase==='TITLE' ? 'menu' : phase==='OVER' ? 'over' : 'playing';
+  startBtn.hidden = gamePhase === 'playing';
+  startBtn.textContent = gamePhase === 'over' ? 'RETRY' : 'START';
+  window.__game = {
+    phase: gamePhase, score: score,
+    step: phase, danger: !!(biting && biting.type.danger),
+    fish: fish.filter(f=>f.state==='swim'&&!f.type.danger).map(f=>({x:f.x,y:f.y,vx:f.vx})),
+  };
 
       // Always update fish visually even on title/over
       if(phase==='TITLE'||phase==='OVER') {
@@ -773,6 +793,7 @@ function Game() {
 
     return () => {
       cancelAnimationFrame(raf);
+      startBtn.remove();
       canvas.removeEventListener('click',onClick);
       canvas.removeEventListener('touchend',onClick);
       window.removeEventListener('keydown',onKey);

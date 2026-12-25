@@ -1,70 +1,33 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-10 Cell Surge', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-10/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Steer with the mouse, or with a finger that stays on the screen.
+const pointer = async (page, mobile) => {
+  if (!mobile) return (x, y) => page.mouse.move(x, y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async (x, y) => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+    down = true;
+  };
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-    expect(body.length).toBeGreaterThan(0);
-    // Title should be visible
-    expect(body).toContain('CELL SURGE');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    // Click play button
-    await page.click('body');
-    await page.waitForTimeout(300);
-    // Move mouse around rapidly
-    for (let i = 0; i < 10; i++) {
-      await page.mouse.move(100 + i * 40, 150 + i * 30);
+defineGameSuite({
+  id: '2026-07-10',
+  // Skilled play: chase the nearest small orb, and run when a predator is close.
+  play: async (page, { mobile }) => {
+    const steer = await pointer(page, mobile);
+    const { width, height } = page.viewportSize();
+    const end = Date.now() + 13000;
+    while (Date.now() < end) {
+      const { phase, cell, prey, hunters } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      const near = list => list.sort((a, b) => Math.hypot(a.x - cell.x, a.y - cell.y) - Math.hypot(b.x - cell.x, b.y - cell.y))[0];
+      const hunter = near(hunters), orb = near(prey);
+      const flee = hunter && Math.hypot(hunter.x - cell.x, hunter.y - cell.y) < 220;
+      const goal = flee ? { x: 2 * cell.x - hunter.x, y: 2 * cell.y - hunter.y } : orb || cell;
+      await steer(Math.max(5, Math.min(width - 5, goal.x)), Math.max(5, Math.min(height - 5, goal.y)));
       await page.waitForTimeout(50);
     }
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    const body = await page.textContent('body');
-    expect(body.length).toBeGreaterThan(0);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(1000);
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-    expect(storage.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the predators find a cell that stays put.
 });

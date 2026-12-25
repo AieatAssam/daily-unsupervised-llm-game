@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: read
   pages: write
   id-token: write
 
@@ -27,7 +28,8 @@ env:
 jobs:
   maintain:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # The health check alone plays every game, which takes about an hour.
+    timeout-minutes: 240
     outputs:
       shipped: ${{ steps.ship.outputs.shipped }}
 
@@ -41,13 +43,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # No workflow pushes work branches any more; anything matching these
-          # prefixes is debris from an older pipeline or an aborted run.
+          # prefixes is debris from an older pipeline or an aborted run, unless
+          # a pull request is open for it.
+          gh pr list -R "$GITHUB_REPOSITORY" --limit 200 --json headRefName -q '.[].headRefName' > open-prs.txt
           gh api "repos/$GITHUB_REPOSITORY/branches" --paginate -q '.[].name' \
-            | grep -E '^(game|fix|sanitise)/' \
+            | grep -E '^(game|fix|sanitise)/' | grep -vxFf open-prs.txt \
             | while read -r b; do
                 echo "deleting $b"
                 gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$b" || true
               done
+          rm open-prs.txt
 
       - uses: actions/setup-node@v7
         with:

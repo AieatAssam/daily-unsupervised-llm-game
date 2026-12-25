@@ -1,106 +1,39 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-04-24 Hyper Dash', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-04-24/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-  });
+// Drag through the points with the mouse, or with a real finger on a phone.
+const drag = async (page, mobile, points) => {
+  if (!mobile) {
+    await page.mouse.move(points[0].x, points[0].y);
+    await page.mouse.down();
+    for (const p of points.slice(1)) await page.mouse.move(p.x, p.y);
+    await page.mouse.up();
+    return;
+  }
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, p) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p ? [p] : [] });
+  await touch('touchStart', points[0]);
+  for (const p of points.slice(1)) await touch('touchMove', p);
+  await touch('touchEnd');
+  await cdp.detach();
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toBeTruthy();
-    expect(bodyText.length).toBeGreaterThan(0);
-
-    const canvas = page.locator('canvas');
-    await expect(canvas).toBeVisible();
-    const w = await canvas.getAttribute('width');
-    const h = await canvas.getAttribute('height');
-    expect(parseInt(w)).toBeGreaterThan(0);
-    expect(parseInt(h)).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('canvas');
-    await page.waitForTimeout(600);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-
-    // Press space to jump
-    await page.keyboard.press('Space');
-    await page.waitForTimeout(400);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    // Start game and rapidly click/press keys
-    await page.click('canvas');
-    await page.waitForTimeout(300);
-
-    for (let i = 0; i < 10; i++) {
-      await page.keyboard.press('Space');
-      await page.waitForTimeout(50);
+defineGameSuite({
+  id: '2026-04-24',
+  // Skilled play: jump the spikes and slide under the bars.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const at = { x: width / 2, y: height / 4 };
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const { phase, running, next } = await page.evaluate(() => window.__game);
+      if (phase !== 'playing') break;
+      if (running && next?.type === 'spike' && next.in < 14) {
+        await (mobile ? page.touchscreen.tap(at.x, at.y) : page.keyboard.press('Space'));
+      } else if (running && next?.type === 'bar' && next.in < (mobile ? 26 : 16)) {
+        await (mobile ? drag(page, true, [at, { x: at.x, y: at.y + 60 }]) : page.keyboard.press('ArrowDown'));
+      }
+      await page.waitForTimeout(25);
     }
-
-    for (let i = 0; i < 5; i++) {
-      await page.click('canvas');
-      await page.waitForTimeout(60);
-    }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1500);
-
-    // Click to start (touch events handled by game)
-    await page.click('canvas');
-    await page.waitForTimeout(600);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    const canvas = page.locator('canvas');
-    await expect(canvas).toBeVisible();
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('canvas');
-    await page.waitForTimeout(200);
-
-    // Jump a few times to play
-    await page.keyboard.press('Space');
-    await page.waitForTimeout(300);
-    await page.keyboard.press('Space');
-    await page.waitForTimeout(1500);
-
-    // Check localStorage for score keys
-    const keys = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('hyperDash') || k.includes('score') || k.includes('best') || k.includes('high')
-      )
-    );
-    expect(keys.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing needs no input: the first spike or bar ends the run.
 });

@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #000; overflow: hidden; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -31,6 +37,7 @@
 
     function NeonBloom() {
       const canvasRef  = useRef(null);
+      const overAtRef  = useRef(-1e9);
       const phaseRef   = useRef('start');   // start | playing | gameover
       const cellsRef   = useRef(Array.from({ length: TOTAL }, mkCell));
       const scoreRef   = useRef(0);
@@ -245,7 +252,23 @@
           ctx.restore();
         };
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[phaseRef.current] || 'playing'; },
+          get score() { return scoreRef.current; },
+          get flowers() {
+            const { cellW, cellH } = dimRef.current;
+            return cellsRef.current.map((c, i) => ({
+              grown: c.active ? c.progress : 0, x: PAD + (i % COLS + 0.5) * cellW, y: HUD_H + PAD + (Math.floor(i / COLS) + 0.5) * cellH,
+            }));
+          },
+        };
         const loop = (ts) => {
+          startBtn.hidden = phaseRef.current === 'playing';
+          startBtn.textContent = phaseRef.current === 'gameover' ? 'RETRY' : 'START';
           // Always re-schedule first — errors won't kill the loop
           rafRef.current = requestAnimationFrame(loop);
 
@@ -314,6 +337,8 @@
               livesRef.current = Math.max(0, livesRef.current - lost);
               if (livesRef.current <= 0) {
                 phaseRef.current = 'gameover';
+                overAtRef.current = performance.now();
+                localStorage.setItem('arcade.2026-06-02.best', String(hsRef.current));
                 cellsRef.current.forEach(c => { c.active = false; c.progress = 0; });
               }
               setUi(u => ({ ...u, lives: livesRef.current, combo: comboRef.current, phase: phaseRef.current }));
@@ -343,7 +368,7 @@
           ptclsRef.current.forEach(p => {
             p.x += p.vx * dt; p.y += p.vy * dt;
             p.vy += 0.13 * dt; p.life -= p.decay * dt;
-            ctx.beginPath(); ctx.arc(p.x, p.y, p.sz * p.life, 0, Math.PI * 2);
+            ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0, p.sz * p.life), 0, Math.PI * 2);
             ctx.shadowBlur = 7; ctx.shadowColor = `hsl(${p.hue},100%,65%)`;
             ctx.fillStyle = `hsla(${p.hue},100%,65%,${p.life})`;
             ctx.fill(); ctx.shadowBlur = 0;
@@ -428,6 +453,7 @@
 
       // ── click handler ──────────────────────────────────────────────────────
       const handleClick = useCallback((ex, ey) => {
+        if (performance.now() - overAtRef.current < 800) return; // a late tap must not skip the result
         if (phaseRef.current !== 'playing') { startGame(); return; }
         const { cellW, cellH } = dimRef.current;
         const gx = ex - PAD, gy = ey - HUD_H - PAD;

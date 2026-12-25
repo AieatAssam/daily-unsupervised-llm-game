@@ -131,6 +131,7 @@
     background: #333;
     box-shadow: none;
   }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -156,7 +157,7 @@
   </div>
   <p style="font-size:13px;color:#888">Move mouse left/right to rotate mirror · 3 lives · Chain hits for combo!</p>
   <div class="hs-text" id="hsDisplay"></div>
-  <button class="start-btn" id="start-btn">PLAY</button>
+  <button class="start-btn" id="start-btn" data-testid="start-btn">PLAY</button>
 </div>
 
 <script>
@@ -343,6 +344,7 @@ function gameOver() {
   if (score > highScore) {
     highScore = score;
     localStorage.setItem(LS_KEY, highScore);
+    localStorage.setItem('arcade.2026-07-18.best', String(highScore));
   }
   hiEl.textContent = highScore;
   hsDisplay.textContent = `BEST: ${highScore}`;
@@ -357,7 +359,7 @@ function startGame() {
   audioCtx.resume();
   score = 0; combo = 1; lives = 3;
   lasers = []; particles = []; flashes = []; misses = [];
-  spawnTimer = 0; spawnInterval = 160; level = 1;
+  spawnTimer = 100; spawnInterval = 160; level = 1;
   mirrorAngle = 0;
   running = true;
   scoreEl.textContent = '0';
@@ -386,10 +388,11 @@ function loop(ts) {
 
   // Update mirror angle from mouse
   const targetAngle = ((mouseX / W) - 0.5) * Math.PI * 0.9; // -80 to +80 degrees
-  mirrorAngle += (targetAngle - mirrorAngle) * 0.15;
+  const f = dt / (1000 / 60); // frames of a 60 Hz screen since the last one
+  mirrorAngle += (targetAngle - mirrorAngle) * (1 - Math.pow(0.85, f));
 
   // Spawn lasers
-  spawnTimer++;
+  spawnTimer += f;
   if (spawnTimer >= spawnInterval) {
     spawnTimer = 0;
     spawnLaser();
@@ -402,13 +405,13 @@ function loop(ts) {
   // Update lasers
   for (let i = lasers.length - 1; i >= 0; i--) {
     const l = lasers[i];
-    l.age++;
+    l.age += f;
 
     if (l.state === 'incoming') {
       l.trail.push({ x: l.x, y: l.y });
       if (l.trail.length > 25) l.trail.shift();
-      l.x += l.vx;
-      l.y += l.vy;
+      l.x += l.vx * f;
+      l.y += l.vy * f;
 
       // Check if near mirror center
       const dx = l.x - CX, dy = l.y - CY;
@@ -440,8 +443,8 @@ function loop(ts) {
     }
 
     if (l.state === 'reflecting') {
-      l.x += l.reflectVx;
-      l.y += l.reflectVy;
+      l.x += l.reflectVx * f;
+      l.y += l.reflectVy * f;
       l.trail.push({ x: l.x, y: l.y });
       if (l.trail.length > 60) l.trail.shift();
 
@@ -636,7 +639,7 @@ function loop(ts) {
     ctx.shadowBlur = 8;
     ctx.shadowColor = p.color;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2);
+    ctx.arc(p.x, p.y, Math.max(0, p.size * p.life), 0, Math.PI*2);
     ctx.fill();
     ctx.restore();
   }
@@ -687,7 +690,15 @@ canvas.addEventListener('touchstart', e => {
   mouseX = (e.touches[0].clientX - rect.left) * (W / rect.width);
 }, { passive: false });
 
-document.getElementById('start-btn').addEventListener('click', startGame);
+let started = false;
+document.getElementById('start-btn').addEventListener('click', () => { started = true; startGame(); });
+window.__game = {
+  get phase() { return running ? 'playing' : started ? 'over' : 'menu'; },
+  get score() { return score; },
+  get field() { return { w: W, h: H, mirror: MIRROR_LEN + 10, crystal: TARGET_RADIUS }; },
+  get beams() { return lasers.filter(l => l.state === 'incoming').map(l => ({ x: l.x, y: l.y, vx: l.vx, vy: l.vy, color: l.color })); },
+  get crystals() { return targets.map(t => ({ x: t.x, y: t.y, color: t.color })); },
+};
 
 window.addEventListener('resize', () => { resize(); });
 resize();

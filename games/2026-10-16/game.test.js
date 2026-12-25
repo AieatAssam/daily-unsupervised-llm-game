@@ -1,143 +1,27 @@
-import { test, expect } from '@playwright/test';
-import {
-  assertInputResponds,
-  assertResponsiveAfterBurst,
-  assertMobilePlayable,
-  assertPerformanceTuned,
-} from '../../scripts/playability-harness.js';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-10-16 Photon Ricochet', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-10-16/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
-
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const field = page.locator('[data-testid="play-field"]');
-    await expect(field).toBeVisible();
-    const box = await field.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(50);
-    expect(box.height).toBeGreaterThan(100);
-    await expect(page.locator('[data-testid="start-btn"]')).toBeVisible();
-    await expect(page.locator('[data-testid="canvas"]')).toBeVisible();
-    await expect(page.locator('[data-testid="score"]')).toBeVisible();
-    await expect(page.locator('[data-testid="combo"]')).toBeVisible();
-    await expect(page.locator('[data-testid="lives"]')).toBeVisible();
-    await expect(page.locator('[data-testid="level"]')).toBeVisible();
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(300);
-    await expect(page.locator('[data-testid="launcher"]')).toBeVisible();
-    await expect(page.locator('[data-testid="aim-angle"]')).toBeVisible();
-  });
-
-  test('controls produce observable game-state change', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(400);
-
-    await page.keyboard.press('ArrowLeft');
-    await page.waitForTimeout(150);
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(150);
-
-    await assertInputResponds(page, { controls: 'drag/tap arrows space', target: '[data-testid="launcher"]' });
-
-    const scoreText = await page.locator('[data-testid="score"]').innerText();
-    expect(parseInt(scoreText, 10)).toBeGreaterThanOrEqual(0);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input and stays responsive', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(400);
-
-    await assertResponsiveAfterBurst(page, { controls: 'drag/tap arrows space', target: '[data-testid="launcher"]' });
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game is mobile playable at 375px', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-10-16/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    await assertMobilePlayable(page, {
-      controls: 'tap',
-      buttonSelector: '[data-testid="start-btn"]',
-    });
-
-    await page.waitForTimeout(400);
-
-    const field = page.locator('[data-testid="play-field"]');
-    await expect(field).toBeVisible();
-
-    const launcherBox = await page.locator('[data-testid="launcher"]').boundingBox();
-    expect(launcherBox).not.toBeNull();
-    expect(launcherBox.width).toBeGreaterThanOrEqual(40);
-    expect(launcherBox.height).toBeGreaterThanOrEqual(40);
-
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.evaluate(() => {
-      localStorage.setItem('photonRicochetHighScore', '0');
-    });
-
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(400);
-
-    const launcher = page.locator('[data-testid="launcher"]');
-    const box = await launcher.boundingBox();
-    for (let i = 0; i < 10; i++) {
-      const x = box.x + box.width / 2 + (i % 3 - 1) * 20;
-      const y = box.y + box.height * 0.3;
-      await page.mouse.click(x, y).catch(() => {});
-      await page.waitForTimeout(250);
+defineGameSuite({
+  id: '2026-10-16',
+  // Skilled play: lead the nearest cyan orb and fire one bolt at a time.
+  play: async page => {
+    const end = Date.now() + 11000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      if (!g.bolts && g.targets.length) {
+        const distance = o => Math.hypot(o.x - g.launcher.x, o.y - g.launcher.y);
+        const orb = g.targets.sort((a, b) => distance(a) - distance(b))[0];
+        const lead = distance(orb) / 420 + 0.05;
+        const x = orb.x + orb.vx * lead;
+        const y = orb.y + orb.vy * lead;
+        // Press near the launcher: the aim depends only on where the pointer is released.
+        await page.mouse.move(g.launcher.x, g.launcher.y - 15);
+        await page.mouse.down();
+        await page.mouse.move(x, y);
+        await page.mouse.up();
+      }
+      await page.waitForTimeout(80);
     }
-    await page.waitForTimeout(500);
-
-    const val = await page.evaluate(() => localStorage.getItem('photonRicochetHighScore'));
-    expect(val).not.toBeNull();
-    expect(parseInt(val, 10)).toBeGreaterThanOrEqual(0);
-  });
-
-  test('game is performance tuned during play', async ({ page }) => {
-    await page.locator('[data-testid="start-btn"]').click();
-    await page.waitForTimeout(1000);
-
-    const launcher = page.locator('[data-testid="launcher"]');
-    const box = await launcher.boundingBox();
-    for (let i = 0; i < 6; i++) {
-      const x = box.x + box.width / 2 + (i % 3 - 1) * 25;
-      const y = box.y + box.height * 0.3;
-      await page.mouse.click(x, y).catch(() => {});
-      await page.waitForTimeout(200);
-    }
-
-    await assertPerformanceTuned(page, { minFps: 30 });
-  });
+  },
+  // Losing needs no input: a shield cracks after 12 seconds without a hit.
 });

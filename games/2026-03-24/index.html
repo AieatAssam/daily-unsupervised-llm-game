@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #000; overflow: hidden; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -270,6 +276,7 @@
 
                 if (g.lives <= 0) {
                   g.phase = 'gameover';
+                  localStorage.setItem('arcade.2026-03-24.best', String(Math.max(g.score, g.hs)));
                   const newHs = Math.max(g.score, g.hs);
                   g.hs = newHs;
                   localStorage.setItem('chromaticDrop_highScore', newHs.toString());
@@ -576,7 +583,6 @@
               ctx.shadowColor = '#00ffff';
               ctx.fillStyle = '#00ffff';
               ctx.font = 'bold 20px "Courier New"';
-              ctx.fillText('CLICK / TAP TO START', W / 2, H / 2 + 132);
             }
 
             if (g.hs > 0) {
@@ -619,14 +625,32 @@
               ctx.shadowColor = '#00ffff';
               ctx.fillStyle = '#00ffff';
               ctx.font = 'bold 20px "Courier New"';
-              ctx.fillText('CLICK / TAP TO RETRY', W / 2, H / 2 + 96);
             }
           }
         }
 
         // ─── game loop ─────────────────────────────────────────────────────────
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { actx.current ||= makeAudio(); startGame(); });
+        document.body.appendChild(startBtn);
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[G.current.phase] || 'playing'; },
+          get score() { return G.current.score; },
+          get balls() { const g = G.current; return g.balls.map(b => ({ x: b.x, y: b.y, good: b.type !== 'normal' || b.ci === g.ci })); },
+        };
         function loop() {
-          update();
+          startBtn.hidden = G.current.phase === 'playing';
+          startBtn.textContent = G.current.phase === 'gameover' ? 'RETRY' : 'START';
+          for (let n = stepsDue(); n > 0; n--) update();
           draw();
           raf.current = requestAnimationFrame(loop);
         }
@@ -646,25 +670,13 @@
           moveBasket(e.touches[0].clientX);
         }
 
-        function handleClick() {
-          if (!actx.current) actx.current = makeAudio();
-          if (!G.current) return;
-          if (G.current.phase === 'start' || G.current.phase === 'gameover') startGame();
-        }
-
         function handleTouchStart(e) {
-          if (!actx.current) actx.current = makeAudio();
-          if (!G.current) return;
-          if (G.current.phase === 'start' || G.current.phase === 'gameover') {
-            startGame();
-          } else if (G.current.phase === 'playing') {
-            moveBasket(e.touches[0].clientX);
-          }
+          moveBasket(e.touches[0].clientX);
         }
 
         function handleKeyDown(e) {
           keys.current[e.code] = true;
-          if (e.code === 'Space' || e.code === 'Enter') {
+          if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
             if (!actx.current) actx.current = makeAudio();
             if (G.current && (G.current.phase === 'start' || G.current.phase === 'gameover')) {
               startGame();
@@ -678,7 +690,6 @@
         window.addEventListener('resize', resize);
         canvas.addEventListener('mousemove', handleMouseMove);
         canvas.addEventListener('touchmove', handleTouchMove, { passive: false });
-        canvas.addEventListener('click', handleClick);
         canvas.addEventListener('touchstart', handleTouchStart, { passive: true });
         window.addEventListener('keydown', handleKeyDown);
         window.addEventListener('keyup', handleKeyUp);
@@ -690,7 +701,6 @@
           window.removeEventListener('resize', resize);
           canvas.removeEventListener('mousemove', handleMouseMove);
           canvas.removeEventListener('touchmove', handleTouchMove);
-          canvas.removeEventListener('click', handleClick);
           canvas.removeEventListener('touchstart', handleTouchStart);
           window.removeEventListener('keydown', handleKeyDown);
           window.removeEventListener('keyup', handleKeyUp);

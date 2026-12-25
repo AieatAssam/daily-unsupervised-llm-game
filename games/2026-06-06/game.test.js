@@ -1,102 +1,30 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-06-06 Fusion Drop', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-06-06/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+const dropAt = async (page, mobile, x) => {
+  const box = await canvasBox(page);
+  const px = box.x + x * box.width, py = box.y + box.height / 2;
+  if (mobile) return page.touchscreen.tap(px, py);
+  await page.mouse.move(px, py);
+  await page.mouse.click(px, py);
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
+const dropAll = async (page, mobile, ms, columnFor) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const { phase, ready, orb, orbs } = await page.evaluate(() => window.__game);
+    if (phase !== 'playing') break;
+    if (ready) await dropAt(page, mobile, columnFor(orb, orbs));
+    await page.waitForTimeout(60);
+  }
+};
 
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.click('canvas');
-    await page.waitForTimeout(800);
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-
-    // Click again to drop an orb (after game starts)
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Start the game
-    await page.click('canvas');
-    await page.waitForTimeout(300);
-
-    // Rapid clicks at various positions
-    for (let i = 0; i < 10; i++) {
-      await page.mouse.move(100 + i * 20, 300);
-      await page.click('canvas', { position: { x: 100 + i * 20, y: 300 } });
-      await page.waitForTimeout(60);
-    }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(2000);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Touch/click to start
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    // Touch/click to drop
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('canvas');
-    await page.waitForTimeout(500);
-
-    // Play briefly
-    await page.click('canvas');
-    await page.waitForTimeout(1000);
-
-    // Check localStorage for score key
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-06-06',
+  // Skilled play: give each size of orb a column of its own, so that equal orbs meet and merge.
+  play: (page, { mobile }) => dropAll(page, mobile, 12000, orb => [0.08, 0.27, 0.52, 0.85][orb - 1]),
+  // Losing: put each orb on the highest one of another size, so that nothing merges.
+  lose: page => dropAll(page, false, 85000, (orb, orbs) =>
+    orbs.filter(o => o.size !== orb).sort((a, b) => a.top - b.top)[0]?.x ?? 0.5),
 });

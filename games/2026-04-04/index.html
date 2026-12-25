@@ -10,8 +10,14 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { margin: 0; overflow: hidden; background: #04000e; display: flex; justify-content: center; align-items: center; width: 100vw; height: 100vh; }
-    canvas { display: block; cursor: pointer; }
-  </style>
+    canvas { display: block; cursor: pointer; max-width: 100vw; max-height: 100vh; }
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -67,7 +73,7 @@
     function freshState() {
       return {
         phase: 'start',
-        score: 0, combo: 0,
+        score: 0, combo: 0, gemPoints: 0,
         highScore: parseInt(localStorage.getItem(HS_KEY) || '0'),
 
         /* player */
@@ -78,7 +84,7 @@
         /* hazards: rotating spoke arms */
         spokes: [
           // start with one full spoke, rotating opposite to player
-          { angle: Math.PI / 2, speed: -0.030, type: 'full', hue: 45, phase: 0, activeOrbit: 'outer' }
+          { angle: Math.PI / 2, speed: -0.030, type: 'full', hue: 45, phase: 0, activeOrbit: 'inner' }
         ],
 
         /* collectibles */
@@ -121,14 +127,13 @@
         window.addEventListener('resize', resize);
 
         /* input */
+        function startGame() {
+          stRef.current = freshState();
+          stRef.current.phase = 'playing';
+          beep(330, 'square', 0.2, 0.3);
+        }
         function handleInput() {
           const s = stRef.current;
-          if (s.phase === 'start' || s.phase === 'over') {
-            stRef.current = freshState();
-            stRef.current.phase = 'playing';
-            beep(330, 'square', 0.2, 0.3);
-            return;
-          }
           if (s.phase === 'playing') {
             /* switch orbit */
             s.orbit = s.orbit === 'inner' ? 'outer' : 'inner';
@@ -142,7 +147,11 @@
         }
         canvas.addEventListener('click', handleInput);
         canvas.addEventListener('touchstart', e => { e.preventDefault(); handleInput(); }, { passive: false });
-        window.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); handleInput(); } });
+        window.addEventListener('keydown', e => { if (e.code !== 'Space') return;
+          e.preventDefault();
+          if (e.repeat) return;
+          if (['start', 'over'].includes(stRef.current.phase)) startGame(); else handleInput();
+        });
 
         /* draw helpers */
         function glow(color, blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
@@ -155,11 +164,38 @@
         }
 
         /* ── main loop ── */
-        let lastT = 0;
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
+        window.__game = {
+          get phase() { return { start: 'menu', over: 'over' }[stRef.current.phase] || 'playing'; },
+          get score() { return stRef.current.score; },
+          // Sixtieths of a second until a beam reaches the ship on its own orbit, and on the other one.
+          get danger() {
+            const s = stRef.current, turn = Math.PI * 2;
+            const on = orbit => Math.min(999, ...s.spokes.filter(sp => (sp.type === 'full' ? sp.activeOrbit : sp.type) === orbit).map(sp => {
+              const closing = s.angSpeed - sp.speed;
+              return (((sp.angle - s.angle) * Math.sign(closing)) % turn + turn) % turn / Math.abs(closing);
+            }));
+            return { here: on(s.orbit), there: on(s.orbit === 'inner' ? 'outer' : 'inner') };
+          },
+        };
         function loop(ts) {
+          startBtn.hidden = !['start', 'over'].includes(stRef.current.phase);
+          startBtn.textContent = stRef.current.phase === 'over' ? 'RETRY' : 'START';
           rafRef.current = requestAnimationFrame(loop);
-          const dt = Math.min(ts - lastT, 50); lastT = ts;
           const s  = stRef.current;
+          for (let n = stepsDue(); n > 0; n--) {
+          const dt = 1000 / 60;
           s.frame++;
 
           /* ═══ UPDATE ═══ */
@@ -238,7 +274,7 @@
               if (arc < HIT_ARC + 9) {
                 g.alive = false;
                 s.combo++;
-                s.score += s.combo * 50;
+                s.gemPoints += s.combo * 50;
                 burst(s.particles, g.x, g.y, 16, g.hue, 5);
                 beep(450 + s.combo * 80, 'sine', 0.15, 0.28);
               }
@@ -259,8 +295,8 @@
               if (arc < HIT_ARC) { triggerDeath(s); break outerSpoke; }
             }
 
-            /* score = max(gem-based, time-based) */
-            s.score = Math.max(s.score, Math.floor(s.elapsed * 10));
+            /* gems, plus ten points a second after the first */
+            s.score = s.gemPoints + Math.floor(Math.max(0, s.elapsed - 1) * 10);
             if (s.score > s.highScore) {
               s.highScore = s.score;
               localStorage.setItem(HS_KEY, s.highScore.toString());
@@ -279,6 +315,8 @@
           s.gems = s.gems.filter(g => { if (!g.alive) g.alpha -= 0.06; return g.alpha > 0; });
           if (s.shake > 0)     s.shake     -= 1.5;
           if (s.ringPulse > 0) s.ringPulse -= 0.06;
+
+          }
 
           /* ═══ DRAW ═══ */
           const ox = s.shake > 0 ? (Math.random()-0.5)*s.shake : 0;
@@ -500,7 +538,7 @@
           /* ── particles ── */
           s.particles.forEach(p => {
             ctx.beginPath();
-            ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2);
+            ctx.arc(p.x, p.y, Math.max(0, p.size * p.life), 0, Math.PI*2);
             ctx.fillStyle = `hsla(${p.hue},100%,65%,${p.life})`;
             ctx.fill();
           });
@@ -581,7 +619,6 @@
             ctx.font = 'bold 22px monospace';
             glow('#ffff00', 16);
             ctx.fillStyle = '#ffff00';
-            ctx.fillText('CLICK / TAP / SPACE TO START', GW/2, GH/2 + 162);
             ctx.globalAlpha = 1; noglow();
 
             if (s.highScore > 0) {
@@ -614,7 +651,6 @@
             ctx.font = 'bold 22px monospace';
             glow('#00ffff', 12);
             ctx.fillStyle = '#00ffff';
-            ctx.fillText('CLICK TO PLAY AGAIN', GW/2, GH/2 + 88);
             ctx.globalAlpha = 1; noglow();
             ctx.textAlign = 'left';
           }
@@ -625,6 +661,7 @@
         function triggerDeath(s) {
           if (s.phase !== 'playing') return;
           s.phase     = 'dying';
+          localStorage.setItem('arcade.2026-04-04.best', String(Math.max(s.score, s.highScore)));
           s.dyingTimer = 1300;
           s.shake     = 16;
           const pr = s.orbit === 'inner' ? INNER_R : OUTER_R;

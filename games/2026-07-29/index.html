@@ -17,6 +17,12 @@
   }
   #root { width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; }
   canvas { display: block; cursor: none; touch-action: none; }
+  [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -60,7 +66,7 @@ const ROPE_Y     = 0.58;   // fraction of canvas height
 const ROPE_PAD   = 80;     // pixels from each edge for anchors
 const MAX_ANGLE  = 28;     // degrees max tilt
 const GRAVITY    = 620;    // pixels/s² along slope
-const FRICTION   = 0.88;   // per-frame velocity damping (applied per 1/60s)
+const FRICTION   = 0.94;   // per-frame velocity damping (applied per 1/60s)
 const BALL_R     = 11;
 const CATCH_R    = 36;
 const GEM_COLORS = ['#00ffff','#ff44ff','#44ff88','#ffdd00','#ff8800'];
@@ -184,7 +190,6 @@ function update(dt) {
     if (lives <= 0) { endGame(); return; }
     resetBall(); return;
   }
-  ball.x = clamp(ball.x, x1, x2);
   ball.y = ropeYAt(ball.x);
 
   // Ball trail
@@ -216,7 +221,7 @@ function update(dt) {
           const mul = Math.min(combo, 8);
           const pts = item.pts * mul;
           score += pts;
-          if (score > hiScore) { hiScore = score; localStorage.setItem('tightroprush_hs', hiScore); }
+          if (score > hiScore) { hiScore = score; localStorage.setItem('tightroprush_hs', hiScore); localStorage.setItem('arcade.2026-07-29.best', String(hiScore)); }
           sCatch(combo);
           spark(item.x, item.y, item.color, 16, 110);
           popup(item.x, item.y - 10, `+${pts}`, item.color);
@@ -249,7 +254,7 @@ function update(dt) {
 }
 
 function endGame() {
-  if (score > hiScore) { hiScore = score; localStorage.setItem('tightroprush_hs', hiScore); }
+  if (score > hiScore) { hiScore = score; localStorage.setItem('tightroprush_hs', hiScore); localStorage.setItem('arcade.2026-07-29.best', String(hiScore)); }
   gstate = 'gameover';
 }
 
@@ -309,7 +314,7 @@ function drawBall() {
     ctx.save(); ctx.globalAlpha = t.life * 0.35;
     glow('#cc44ff', 8);
     ctx.fillStyle = '#aa22ff';
-    ctx.beginPath(); ctx.arc(t.x, t.y, BALL_R * 0.55 * t.life, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(t.x, t.y, Math.max(0, BALL_R * 0.55 * t.life), 0, Math.PI * 2); ctx.fill();
     ctx.restore();
   });
   // Glow rings
@@ -515,6 +520,14 @@ function loop(ts) {
   lastTs = ts;
 
   update(dt);
+  const gamePhase = gstate === 'start' ? 'menu' : gstate === 'gameover' ? 'over' : 'playing';
+  startBtn.hidden = gamePhase === 'playing';
+  startBtn.textContent = gamePhase === 'over' ? 'RETRY' : 'START';
+  window.__game = {
+    phase: gamePhase, score: score,
+    ball: ball.x / canvas.width, width: canvas.width,
+    items: items.map(i => ({ x: i.x / canvas.width, y: i.y / canvas.height, bomb: i.type === 'bomb' })),
+  };
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   if (gstate === 'start') {
@@ -533,6 +546,10 @@ function loop(ts) {
   }
   requestAnimationFrame(loop);
 }
+const startBtn = document.createElement('button');
+startBtn.dataset.testid = 'start-btn';
+startBtn.addEventListener('click', () => { startOrRestart(); });
+document.body.appendChild(startBtn);
 requestAnimationFrame(loop);
 
 // ── Input ──────────────────────────────────────────────────────────────────
@@ -575,7 +592,7 @@ window.addEventListener('keydown', e => {
     if (gstate === 'start' || gstate === 'gameover') startOrRestart();
   }
 });
-window.addEventListener('keyup', e => { keys[e.key] = false; });
+window.addEventListener('keyup', e => { keys[e.key] = false; inputX = -1; });
 </script>
 </body>
 </html>

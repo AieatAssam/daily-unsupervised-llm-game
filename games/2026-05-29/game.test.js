@@ -1,80 +1,40 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-29 Neon Infiltrator', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-29/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const look = page => page.evaluate(() => {
+  const { phase, score, canMove, me, guards, pad } = window.__game;
+  return { phase, score, canMove, me, guards, pad };
+});
+const step = async (page, mobile, pad, dx, dy) => {
+  if (mobile) return page.touchscreen.tap(pad.bx + dx * pad.bs, pad.by + dy * pad.bs);
+  await page.keyboard.press(dx ? (dx > 0 ? 'ArrowRight' : 'ArrowLeft') : dy > 0 ? 'ArrowDown' : 'ArrowUp');
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-    expect(body.length).toBeGreaterThan(0);
-    const canvas = page.locator('canvas');
-    await expect(canvas).toBeVisible();
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    await page.waitForTimeout(1000);
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(500);
-    // Send movement keys
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(200);
-    await page.keyboard.press('ArrowDown');
-    await page.waitForTimeout(300);
-    // Check canvas is still rendering
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(500);
-    // Start then rapidly press keys
-    await page.keyboard.press('Enter');
-    await page.waitForTimeout(300);
-    for (let i = 0; i < 10; i++) {
-      const keys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
-      await page.keyboard.press(keys[i % 4]);
-      await page.waitForTimeout(40);
+defineGameSuite({
+  id: '2026-05-29',
+  // Skilled play: run to the vault while the guards are still blind to a new arrival.
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 18000;
+    while (Date.now() < end) {
+      const { phase, score, canMove, me, pad } = await look(page);
+      if (phase !== 'playing' || score > 0) break;
+      if (canMove && (pad || !mobile)) await (me.x > me.y ? step(page, mobile, pad, 0, 1) : step(page, mobile, pad, 1, 0));
+      else await page.waitForTimeout(100);
     }
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1000);
-    // Click/tap to start
-    await page.click('body');
-    await page.waitForTimeout(500);
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.click('body');
-    await page.waitForTimeout(1000);
-    const keys = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('neon')
-      )
-    );
-    expect(keys.length).toBeGreaterThan(0);
-  });
+  },
+  // Losing: walk into the nearest guard's light three times.
+  lose: async page => {
+    const end = Date.now() + 80000;
+    while (Date.now() < end) {
+      const { phase, canMove, me, guards } = await look(page);
+      if (phase !== 'playing') break;
+      if (canMove) {
+        const lit = guards.map(g => ({ x: Math.round(g.x + Math.cos(g.angle * Math.PI / 180)), y: Math.round(g.y + Math.sin(g.angle * Math.PI / 180)) }))
+          .sort((a, b) => Math.hypot(a.x - me.x, a.y - me.y) - Math.hypot(b.x - me.x, b.y - me.y))[0];
+        const dx = Math.sign(lit.x - me.x), dy = Math.sign(lit.y - me.y);
+        if (dx) await step(page, false, null, dx, 0);
+        else if (dy) await step(page, false, null, 0, dy);
+      }
+      await page.waitForTimeout(60);
+    }
+  },
 });

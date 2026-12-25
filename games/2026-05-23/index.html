@@ -11,7 +11,13 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #000; overflow: hidden; font-family: 'Courier New', monospace; user-select: none; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -76,10 +82,20 @@
         const spawnTarget = () => {
           const w = canvas.width, h = canvas.height;
           const mg = 90;
+          // Put it close to where the scanner is about to pass, or nobody could ever hit it.
+          const fold = (p, max) => { const m = ((p % (2 * max)) + 2 * max) % (2 * max); return m > max ? 2 * max - m : m; };
+          const latest = Math.min(290, Math.max(3.5, 8 - s.level * 0.5) * 48); // in frames, well before it expires
+          const spot = { x: w / 2, y: h / 2 };
+          for (let i = 0; i < 40; i++) {
+            const ahead = 90 + Math.random() * (latest - 90);
+            const x = fold(s.scanX + s.velX * ahead, w), y = fold(s.scanY + s.velY * ahead, h);
+            spot.x = Math.max(mg, Math.min(w - mg, x + (Math.random() - 0.5) * 40));
+            spot.y = Math.max(mg, Math.min(h - mg, y + (Math.random() - 0.5) * 40));
+            if (Math.hypot(spot.x - x, spot.y - y) < 30 && !s.targets.some(t => Math.hypot(t.x - spot.x, t.y - spot.y) < 90)) break;
+          }
           s.targets.push({
             id: s.nextId++,
-            x: mg + Math.random() * (w - mg * 2),
-            y: mg + Math.random() * (h - mg * 2),
+            x: spot.x, y: spot.y,
             radius: 38,
             hue: Math.floor(Math.random() * 360),
             get color() { return `hsl(${this.hue},100%,60%)`; },
@@ -95,6 +111,7 @@
             s.highScore = s.score;
             localStorage.setItem(LS_KEY, String(s.score));
           }
+          localStorage.setItem('arcade.2026-05-23.best', String(s.highScore));
           playTone(220, 'sawtooth', 0.5, 0.4);
           setTimeout(() => playTone(110, 'sawtooth', 0.6, 0.3), 200);
           setHud(d => ({ ...d, phase: 'gameover', score: s.score, highScore: s.highScore }));
@@ -117,10 +134,6 @@
 
         const handleFire = (e) => {
           e.preventDefault();
-          if (s.phase === 'start' || s.phase === 'gameover') {
-            startGame();
-            return;
-          }
           if (s.phase !== 'playing') return;
 
           const fx = s.scanX, fy = s.scanY;
@@ -143,8 +156,8 @@
             s.score += pts;
             if (s.score > s.level * 900) {
               s.level++;
-              s.velX = Math.min(5.5, 2.0 + s.level * 0.38);
-              s.velY = Math.min(4.5, 1.5 + s.level * 0.3);
+              s.velX = Math.sign(s.velX) * Math.min(5.5, 2.0 + s.level * 0.38);
+              s.velY = Math.sign(s.velY) * Math.min(4.5, 1.5 + s.level * 0.3);
             }
 
             // Burst particles
@@ -184,6 +197,15 @@
         canvas.addEventListener('click', handleFire);
         canvas.addEventListener('touchstart', handleFire, { passive: false });
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[s.phase] || 'playing'; },
+          get score() { return s.score; },
+          get aim() { return Math.min(...s.targets.map(t => Math.hypot(s.scanX - t.x, s.scanY - t.y)), 9999); }, // to the nearest target
+        };
         let lastNow = 0;
         let rafId;
 
@@ -367,7 +389,6 @@
 
           ctx.font = `${Math.min(21, w * 0.042)}px 'Courier New', monospace`;
           ctx.fillStyle = '#00ffff'; ctx.shadowColor = '#00ffff'; ctx.shadowBlur = 14;
-          if (Math.sin(now * 0.003) > 0) ctx.fillText('[ CLICK TO START ]', w / 2, h * 0.73);
           ctx.shadowBlur = 0;
 
           if (s.highScore > 0) {
@@ -405,13 +426,14 @@
 
           ctx.font = `${Math.min(20, w * 0.04)}px 'Courier New', monospace`;
           ctx.fillStyle = '#00ffff'; ctx.shadowColor = '#00ffff'; ctx.shadowBlur = 12;
-          if (Math.sin(now * 0.003) > 0) ctx.fillText('[ CLICK TO RETRY ]', w / 2, h * 0.7);
           ctx.shadowBlur = 0;
           ctx.textAlign = 'left';
         };
 
         const frame = (now) => {
           rafId = requestAnimationFrame(frame);
+          startBtn.hidden = s.phase === 'playing';
+          startBtn.textContent = s.phase === 'gameover' ? 'RETRY' : 'START';
           const dt = Math.min((now - lastNow) / 16.67, 3);
           lastNow = now;
           const w = canvas.width, h = canvas.height;

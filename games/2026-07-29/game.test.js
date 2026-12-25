@@ -1,138 +1,37 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-29 Tightrope Rush', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-29/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(1000);
-    expect(errors).toHaveLength(0);
-  });
+// Tilt the rope: -1 is hard left, 1 is hard right. On a phone the finger stays down.
+const tilter = async (page, mobile) => {
+  const box = await canvasBox(page);
+  const at = lean => ({ x: box.x + box.width * (0.5 + lean * 0.45), y: box.y + box.height * 0.8 });
+  if (!mobile) return lean => page.mouse.move(at(lean).x, at(lean).y);
+  const cdp = await page.context().newCDPSession(page);
+  let down = false;
+  return async lean => {
+    await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [at(lean)] });
+    down = true;
+  };
+};
 
-  test('game renders core elements', async ({ page }) => {
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    await expect(canvas).toBeVisible();
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box.width).toBeGreaterThan(100);
-    expect(box.height).toBeGreaterThan(100);
-  });
-
-  test('game responds to user input - click to start then mouse move', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Click to start
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(500);
-
-    // Move mouse left/right to tilt the rope
-    const positions = [0.1, 0.3, 0.5, 0.7, 0.9, 0.4, 0.6];
-    for (const fx of positions) {
-      await page.mouse.move(box.x + box.width * fx, box.y + box.height * 0.5);
-      await page.waitForTimeout(200);
-    }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Start game
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(300);
-
-    // Rapid mouse movements across canvas
-    for (let i = 0; i < 40; i++) {
-      const fx = (i % 10) / 9;
-      await page.mouse.move(box.x + box.width * fx, box.y + box.height * 0.5);
-      await page.waitForTimeout(30);
-    }
-
-    // Rapid clicks
-    for (let i = 0; i < 15; i++) {
-      const fx = 0.1 + (i % 8) * 0.1;
-      await page.mouse.click(box.x + box.width * fx, box.y + box.height * 0.4);
+defineGameSuite({
+  id: '2026-07-29',
+  // Skilled play: roll under the nearest gem and away from bombs.
+  play: async (page, { mobile }) => {
+    const tilt = await tilter(page, mobile);
+    const end = Date.now() + 17000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      const px = f => f * g.width;
+      const bomb = g.items.find(i => i.bomb && i.y > 0.3 && Math.abs(px(i.x - g.ball)) < 60);
+      const gem = g.items.filter(i => !i.bomb).sort((a, b) => Math.abs(a.x - g.ball) - Math.abs(b.x - g.ball))[0];
+      const goal = bomb ? g.ball + (bomb.x > g.ball ? -0.2 : 0.2) : gem ? gem.x : 0.5;
+      await tilt(Math.max(-1, Math.min(1, px(goal - g.ball) / 60)));
       await page.waitForTimeout(40);
     }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works at 375px mobile viewport with tap', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-07-29/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Tap to start
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(500);
-
-    // Touch drag left and right to tilt rope
-    for (let i = 0; i < 6; i++) {
-      const fx = i % 2 === 0 ? 0.15 : 0.85;
-      await page.touchscreen.tap(box.x + box.width * fx, box.y + box.height * 0.5);
-      await page.waitForTimeout(300);
-    }
-
-    await expect(canvas).toBeVisible();
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.evaluate(() => {
-      localStorage.setItem('tightroprush_hs', '0');
-    });
-
-    const canvas = page.locator('[data-testid="game-canvas"]');
-    const box = await canvas.boundingBox();
-    expect(box).not.toBeNull();
-
-    // Start game
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await page.waitForTimeout(300);
-
-    // Move mouse all the way to catch falling gems (simulate gameplay)
-    for (let round = 0; round < 30; round++) {
-      const fx = 0.1 + (round % 9) * 0.09;
-      await page.mouse.move(box.x + box.width * fx, box.y + box.height * 0.5);
-      await page.waitForTimeout(150);
-    }
-
-    await page.waitForTimeout(4000);
-
-    const val = await page.evaluate(() => localStorage.getItem('tightroprush_hs'));
-    expect(val).not.toBeNull();
-    expect(parseInt(val)).toBeGreaterThanOrEqual(0);
-  });
+  },
+  // Losing: tilt the rope until the ball rolls off the end.
+  lose: async page => (await tilter(page, false))(1),
 });

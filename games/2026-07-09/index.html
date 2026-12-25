@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #050510; overflow: hidden; font-family: 'Courier New', monospace; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -130,17 +131,11 @@
         nudgeBall(cx, cy);
       }
 
-      function handleClick(e) {
+      function handlePress(e) {
         const rect = canvasRef.current.getBoundingClientRect();
         handleCanvasInteract(e.clientX - rect.left, e.clientY - rect.top);
       }
 
-      function handleTouch(e) {
-        e.preventDefault();
-        const rect = canvasRef.current.getBoundingClientRect();
-        const t = e.touches[0];
-        handleCanvasInteract(t.clientX - rect.left, t.clientY - rect.top);
-      }
 
       useEffect(() => {
         const onKey = (e) => {
@@ -271,6 +266,7 @@
             gs.phase = 'gameover';
             const hs = Math.max(gs.score, gs.hs);
             localStorage.setItem('chromaBounce_highScore', String(hs));
+            localStorage.setItem('arcade.2026-07-09.best', String(hs));
             setUi(u => ({ ...u, phase: 'gameover', score: gs.score, lives: 0, combo: 0, hs }));
             playGameOver();
             uiChanged = false;
@@ -392,7 +388,7 @@
             ctx.save();
             ctx.globalAlpha = p.life;
             ctx.fillStyle = p.color; ctx.shadowColor = p.color; ctx.shadowBlur = 9;
-            ctx.beginPath(); ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0, p.size * p.life), 0, Math.PI * 2); ctx.fill();
             ctx.restore();
           });
 
@@ -457,12 +453,16 @@
         flexShrink: 0,
       });
 
+      window.__game = {
+        phase: phase === 'start' ? 'menu' : phase === 'gameover' ? 'over' : 'playing', score, colour: cIdx,
+        get zones() { return (gsRef.current?.zones || []).map(z => ({ x: z.x, y: z.y, colour: z.cIdx })); },
+      };
+
       return (
         <div style={{ position: 'relative', width: '100vw', height: '100vh' }}>
           <canvas
             ref={canvasRef}
-            onClick={handleClick}
-            onTouchStart={handleTouch}
+            onPointerDown={handlePress}
             style={{ display: 'block', touchAction: 'none', cursor: 'crosshair' }}
           />
 
@@ -478,7 +478,7 @@
                   key={i}
                   style={btnStyle(i)}
                   onClick={e => { e.stopPropagation(); changeColor(i); }}
-                  onTouchStart={e => { e.stopPropagation(); e.preventDefault(); changeColor(i); }}
+                  data-testid={`color-${i}`}
                   aria-label={c.name}
                 />
               ))}
@@ -487,7 +487,7 @@
 
           {/* Start screen */}
           {phase === 'start' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
               alignItems: 'center', justifyContent: 'center',
               background: 'linear-gradient(160deg, rgba(5,5,20,0.93) 0%, rgba(20,5,45,0.93) 100%)',
@@ -512,6 +512,7 @@
                 ))}
               </div>
               <button
+                data-testid="start-btn"
                 onClick={startGame}
                 style={{
                   padding: '13px 44px', background: 'transparent',
@@ -530,7 +531,7 @@
 
           {/* Game over screen */}
           {phase === 'gameover' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
               alignItems: 'center', justifyContent: 'center',
               background: 'rgba(0,0,0,0.78)',
@@ -546,6 +547,7 @@
                 BEST: {hs}
               </div>
               <button
+                data-testid="start-btn"
                 onClick={startGame}
                 style={{
                   padding: '13px 44px', background: 'transparent',

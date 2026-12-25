@@ -1,94 +1,30 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-13 Depth Surge', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-13/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-    const bodyText = await page.textContent('body');
-    expect(bodyText.length).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    // Hold to start and dive
-    await page.mouse.down();
-    await page.waitForTimeout(800);
-    await page.mouse.up();
-    await page.waitForTimeout(500);
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    // Start game
-    await page.mouse.down();
-    await page.waitForTimeout(400);
-    await page.mouse.up();
-    await page.waitForTimeout(200);
-    // Rapid hold/release cycles
-    for (let i = 0; i < 15; i++) {
-      await page.mouse.down();
-      await page.waitForTimeout(60);
-      await page.mouse.up();
-      await page.waitForTimeout(40);
+defineGameSuite({
+  id: '2026-07-13',
+  // Skilled play: hold to dive and let go to rise, so that the diver stays level with the next gap.
+  play: async (page, { mobile }) => {
+    const box = await canvasBox(page);
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const cdp = mobile ? await page.context().newCDPSession(page) : null;
+    if (!mobile) await page.mouse.move(at.x, at.y);
+    let held = false;
+    const hold = async want => {
+      if (want === held) return;
+      held = want;
+      if (cdp) await cdp.send('Input.dispatchTouchEvent', { type: want ? 'touchStart' : 'touchEnd', touchPoints: want ? [at] : [] });
+      else await (want ? page.mouse.down() : page.mouse.up());
+    };
+    const end = Date.now() + 14000;
+    while (Date.now() < end) {
+      const g = await page.evaluate(() => window.__game);
+      if (g.phase !== 'playing') break;
+      await hold(g.diver.y + g.diver.vy * 9 < g.gap);
+      await page.waitForTimeout(16);
     }
-    await page.waitForTimeout(400);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport with tap', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1200);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    // Use mouse events (works cross-platform in Playwright)
-    await page.mouse.down();
-    await page.waitForTimeout(500);
-    await page.mouse.up();
-    await page.waitForTimeout(300);
-    // Rapid hold/release
-    for (let i = 0; i < 5; i++) {
-      await page.mouse.down();
-      await page.waitForTimeout(80);
-      await page.mouse.up();
-      await page.waitForTimeout(80);
-    }
-    await page.waitForTimeout(400);
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game and interact
-    await page.mouse.down();
-    await page.waitForTimeout(600);
-    await page.mouse.up();
-    await page.waitForTimeout(1500);
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.toLowerCase().includes('score') || k.toLowerCase().includes('depth') || k.toLowerCase().includes('best')
-      )
-    );
-    expect(storage.length).toBeGreaterThan(0);
-  });
+    await hold(false);
+  },
+  // Losing needs no input: the diver floats up into the surface.
 });

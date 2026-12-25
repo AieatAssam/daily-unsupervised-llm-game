@@ -12,7 +12,13 @@
     body { background: #000; overflow: hidden; }
     #root { width: 100vw; height: 100vh; }
     #game-title { position: fixed; top: -9999px; left: -9999px; pointer-events: none; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <span id="game-title">Chromawave</span>
@@ -149,7 +155,7 @@
 
         function onClick(e) {
           const s = gs.current;
-          if (s.phase !== 'playing') { resetGame(); return; }
+          if (s.phase !== 'playing') return;
           const z = zoneFromX(e.clientX);
           if (z !== s.pZone) { s.pZone = z; sfx.move(); }
         }
@@ -159,7 +165,7 @@
           const s = gs.current;
           const touch = e.touches[0] || e.changedTouches[0];
           if (!touch) return;
-          if (s.phase !== 'playing') { resetGame(); return; }
+          if (s.phase !== 'playing') return;
           const z = zoneFromX(touch.clientX);
           if (z !== s.pZone) { s.pZone = z; sfx.move(); }
         }
@@ -172,8 +178,25 @@
 
         /* ---------- main loop ---------- */
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { resetGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return gs.current.phase; },
+          get score() { return gs.current.score; },
+          // The zone of the wave that lands next.
+          get next() { return gs.current.waves.reduce((a, w) => (!a || w.y > a.y ? w : a), null)?.zone ?? null; },
+          get at() { return gs.current.pZone; },
+        };
+        let lastAt = performance.now();
         function loop() {
           const s   = gs.current;
+          const now = performance.now();
+          const step = Math.min(5, (now - lastAt) * 0.06); // in 60ths of a second, whatever the screen's refresh rate
+          lastAt = now;
+          startBtn.hidden = s.phase === 'playing';
+          startBtn.textContent = s.phase === 'over' ? 'RETRY' : 'START';
           const ctx = canvas.getContext('2d');
           const W   = canvas.width;
           const H   = canvas.height;
@@ -251,7 +274,7 @@
             s.interval = Math.max(36, 90 - lvl * 6);
 
             // Spawn
-            s.nextIn--;
+            s.nextIn -= step;
             if (s.nextIn <= 0) {
               spawnWave(W, BOTTOM);
               s.nextIn = s.interval + Math.floor(Math.random() * 18) - 9;
@@ -259,7 +282,7 @@
 
             // Update + draw waves
             s.waves = s.waves.filter(w => {
-              w.y += w.speed;
+              w.y += w.speed * step;
 
               const x   = w.zone * zW;
               const col = COLORS[w.zone];
@@ -283,7 +306,10 @@
                   sfx.miss();
                   s.flash = { c: '#ff0000', a: 0.42 };
                   burst(x + zW / 2, BOTTOM, '#ff4455', 14);
-                  if (s.lives <= 0) s.phase = 'over';
+                  if (s.lives <= 0) {
+                    s.phase = 'over';
+                    localStorage.setItem('arcade.2026-05-03.best', String(s.best));
+                  }
                 }
                 return false;
               }
@@ -413,7 +439,7 @@
             ctx.shadowColor = '#00ff88'; ctx.shadowBlur = 22;
             ctx.fillStyle   = '#00ff88';
             ctx.font        = `bold ${Math.min(W * 0.042, 27)}px 'Courier New', monospace`;
-            ctx.fillText('CLICK  OR  PRESS  SPACE  TO  START', W / 2, H * 0.57);
+            ctx.fillText('PRESS  SPACE  OR  THE  BUTTON  TO  START', W / 2, H * 0.57);
             ctx.shadowBlur = 0;
 
             if (s.best > 0) {
@@ -450,7 +476,7 @@
             ctx.shadowColor = '#00ff88'; ctx.shadowBlur = 22;
             ctx.fillStyle   = '#00ff88';
             ctx.font        = `bold ${Math.min(W * 0.038, 24)}px 'Courier New', monospace`;
-            ctx.fillText('CLICK  OR  PRESS  SPACE  TO  RETRY', W / 2, H * 0.64);
+            ctx.fillText('PRESS  SPACE  OR  THE  BUTTON  TO  RETRY', W / 2, H * 0.64);
             ctx.shadowBlur = 0;
           }
 
@@ -463,7 +489,7 @@
             ctx.globalAlpha = p.alpha;
             ctx.shadowColor = p.color; ctx.shadowBlur = 9;
             ctx.fillStyle   = p.color;
-            ctx.beginPath(); ctx.arc(p.x, p.y, p.r * p.alpha, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0, p.r * p.alpha), 0, Math.PI * 2); ctx.fill();
             ctx.shadowBlur = 0; ctx.globalAlpha = 1;
             return true;
           });

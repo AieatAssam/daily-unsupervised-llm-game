@@ -1,88 +1,20 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-25 Neon Smash', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-25/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+// Hit every hole of this kind for a while: good targets score, bombs cost a life.
+const smash = async (page, mobile, kind, ms) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end && await page.evaluate(() => window.__game.phase) === 'playing') {
+    const hole = await page.evaluate(kind => {
+      const el = document.querySelector(`.hole-btn[data-kind=${kind}]`), r = el?.getBoundingClientRect();
+      return r && { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    }, kind);
+    if (hole) await (mobile ? page.touchscreen.tap(hole.x, hole.y) : page.mouse.click(hole.x, hole.y));
+    await page.waitForTimeout(120);
+  }
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Should show the game title on idle screen
-    expect(gameContent).toContain('NEON SMASH');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Start the game by clicking play
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    await playBtn.click();
-    await page.waitForTimeout(500);
-
-    // Verify game started - score display should be visible
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[id="game-container"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    // Start game first
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    await playBtn.click();
-    await page.waitForTimeout(300);
-
-    // Rapid clicks on game area
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
-    }
-
-    // Should still be responsive
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Touch interaction
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Directly set a high score to verify persistence
-    await page.evaluate(() => {
-      localStorage.setItem('neonSmashHighScore', '100');
-    });
-
-    // Start game and verify key is read
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Check localStorage for high score key
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('Smash') || k.includes('neon')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-03-25',
+  play: (page, { mobile }) => smash(page, mobile, 'good', 6000),
+  lose: page => smash(page, false, 'bomb', 60000),
 });

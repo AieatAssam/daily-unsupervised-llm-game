@@ -18,6 +18,12 @@
   }
   #root { width: 100%; height: 100%; display: flex; justify-content: center; align-items: center; }
   canvas { display: block; cursor: none; }
+  [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -109,6 +115,7 @@ function App() {
     gs.combo = 0;
     gs.comboTimer = 0;
     gs.distance = 0;
+    gs.gemPoints = 0;
     gs.gameSpeed = 3;
     gs.frameCount = 0;
     gs.obstacles = [];
@@ -172,7 +179,7 @@ function App() {
       gs.state = STATES.GAMEOVER;
       if (gs.score > gs.highScore) {
         gs.highScore = gs.score;
-        try { localStorage.setItem('depthSurgeHighScore', gs.highScore); } catch(e) {}
+        try { localStorage.setItem('depthSurgeHighScore', gs.highScore); localStorage.setItem('arcade.2026-07-13.best', String(gs.highScore)); } catch(e) {}
       }
     }
   }, []);
@@ -240,7 +247,7 @@ function App() {
       // Distance & speed
       gs.distance++;
       gs.gameSpeed = 3 + gs.distance / 2200;
-      gs.score = Math.floor(gs.distance / 8);
+      gs.score = Math.floor(gs.distance / 8) + gs.gemPoints;
 
       // Spawn obstacles
       const obsPeriod = Math.max(55, 130 - gs.distance / 600);
@@ -277,7 +284,7 @@ function App() {
             gs.combo++;
             gs.comboTimer = 110;
             const val = (gem.gold ? 50 : 10) * Math.max(1, gs.combo);
-            gs.score += val;
+            gs.gemPoints += val;
             spawnParticles(gs, gem.x, gem.y, gem.gold ? '#ffd700' : '#00ffff');
             gs.scorePops.push({ x: gem.x, y: gem.y, text: `+${val}`, life: 1, color: gem.gold ? '#ffd700' : '#00ffff' });
             playBeep(gs.audioCtx, gem.gold ? 1100 : 880, 'sine', 0.18, 0.25);
@@ -755,6 +762,11 @@ function App() {
     const loop = () => {
       update();
       draw();
+      const startBtn = document.querySelector('[data-testid="start-btn"]');
+      if (startBtn) {
+        startBtn.hidden = gs.state === STATES.PLAYING;
+        startBtn.textContent = gs.state === STATES.GAMEOVER ? 'RETRY' : 'START';
+      }
       animRef.current = requestAnimationFrame(loop);
     };
 
@@ -797,7 +809,23 @@ function App() {
     canvas.addEventListener('mousedown', onDown);
     window.addEventListener('mouseup', onUp);
     canvas.addEventListener('touchstart', (e) => { e.preventDefault(); onDown(); }, { passive: false });
-    window.addEventListener('touchend', (e) => { e.preventDefault(); onUp(); }, { passive: false });
+    window.addEventListener('touchend', (e) => { if (e.target === canvas) e.preventDefault(); onUp(); }, { passive: false });
+    const startBtn = document.createElement('button');
+    startBtn.dataset.testid = 'start-btn';
+    startBtn.addEventListener('click', () => {
+          const gs = stateRef.current;
+          if (gs.audioCtx && gs.audioCtx.state === 'suspended') gs.audioCtx.resume();
+          initGame(); gs.state = STATES.PLAYING; });
+    document.body.appendChild(startBtn);
+    window.__game = {
+      get phase() { return ['menu', 'playing', 'over'][stateRef.current.state]; },
+      get score() { return stateRef.current.score; },
+      get diver() { return { y: stateRef.current.player.y, vy: stateRef.current.player.vy }; },
+      get gap() {
+        const o = stateRef.current.obstacles.find(o => o.x + o.width > 120);
+        return o ? o.gapY + o.gapSize / 2 : getSize().H / 2;
+      },
+    };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
 

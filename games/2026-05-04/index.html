@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #030008; overflow: hidden; font-family: 'Courier New', monospace; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -28,6 +29,8 @@
         multiplier: 1,
         speed: 0,
       });
+
+      const startRef = useRef(() => {});
 
       useEffect(() => {
         const canvas = canvasRef.current;
@@ -96,8 +99,9 @@
         localStorage.setItem('neonDrift_highScore', g.highScore.toString());
 
         // ── Road helpers ──────────────────────────────────────────────
+        const ROAD_W = Math.min(220, W * 0.45); // a full-width road leaves nothing to steer round on a phone
         const initRoad = () => {
-          g.roadSegs = Array.from({ length: NUM_SEGS }, () => ({ cx: W / 2, w: 220 }));
+          g.roadSegs = Array.from({ length: NUM_SEGS }, () => ({ cx: W / 2, w: ROAD_W }));
           g.scrollOffset = 0;
           g.roadCurveX = W / 2;
           g.roadCurveVX = 0;
@@ -110,13 +114,13 @@
           const force = (
             Math.sin(g.roadCurveSeed * 1.4) * 1.8 +
             Math.sin(g.roadCurveSeed * 0.45) * 2.8
-          ) * curveForceMult;
+          ) * curveForceMult * 0.15; // no steeper than the car can steer
           g.roadCurveVX += force;
           g.roadCurveVX *= 0.87;
           g.roadCurveX += g.roadCurveVX;
-          const margin = 110;
+          const margin = ROAD_W / 2;
           g.roadCurveX = Math.max(margin, Math.min(W - margin, g.roadCurveX));
-          const newW = Math.max(88, 220 - g.distance * 0.018);
+          const newW = Math.max(88, ROAD_W - g.distance * 0.018);
           g.roadSegs.unshift({ cx: g.roadCurveX, w: newW });
           g.roadSegs.pop();
         };
@@ -137,6 +141,7 @@
           g.lives = 3;
           g.speed = 4;
           g.distance = 0;
+          g.fare = 0;
           g.carX = W / 2;
           g.steerDir = 0;
           g.combo = 0;
@@ -177,12 +182,13 @@
         // ── Event listeners ───────────────────────────────────────────
         const onKeyDown = (e) => {
           g.keys[e.code] = true;
-          if (g.phase !== 'playing') startGame();
+          // A key still held from the last race must not skip the result.
+          if (g.phase !== 'playing' && !e.repeat && ['Enter', 'Space'].includes(e.code)) startGame();
         };
         const onKeyUp = (e) => { g.keys[e.code] = false; };
 
         const onPointerDown = (e) => {
-          if (g.phase !== 'playing') { startGame(); return; }
+          if (g.phase !== 'playing') return;
           const x = e.clientX;
           if (x < W / 2) g.touches.left = true;
           else g.touches.right = true;
@@ -206,6 +212,12 @@
         initRoad();
 
         // ── Main loop ─────────────────────────────────────────────────
+        startRef.current = startGame;
+        window.__game = {
+          get phase() { return { title: 'menu', gameover: 'over' }[g.phase] || 'playing'; },
+          get score() { return g.score; },
+          get drift() { return getRoadAtY(CAR_Y - 70).cx - g.carX; }, // to the middle of the road just ahead
+        };
         let prevTime = performance.now();
         let frameId;
 
@@ -276,7 +288,10 @@
             // Speed & distance
             g.distance += g.speed * dt * 0.1;
             g.speed = Math.min(22, 4 + g.distance * 0.0045);
-            g.score += Math.floor(g.speed * dt * 0.28);
+            if (g.distance > 25) g.fare += g.speed * dt * 0.28; // the first second is free
+            const points = Math.floor(g.fare);
+            g.fare -= points;
+            g.score += points;
 
             // Car trail particles
             if (Math.random() < 0.55) {
@@ -307,6 +322,7 @@
                   g.phase = 'gameover';
                   g.highScore = Math.max(g.score, g.highScore);
                   localStorage.setItem('neonDrift_highScore', g.highScore.toString());
+                  localStorage.setItem('arcade.2026-05-04.best', g.highScore.toString());
                   setUi({ phase: 'gameover', score: g.score, highScore: g.highScore, lives: 0, multiplier: 1, speed: 0 });
                 } else {
                   setUi(prev => ({ ...prev, lives: g.lives, multiplier: 1 }));
@@ -617,14 +633,15 @@
               }}>
                 Stay on the road · Collect gems · Chain combos · Survive the speed
               </div>
-              <div style={{
+              <button data-testid="start-btn" onClick={() => startRef.current()} style={{
+                background: 'transparent', fontFamily: 'inherit',
                 border: '2px solid #00ffff', padding: '13px 52px',
                 color: '#00ffff', fontSize: 18, letterSpacing: 4,
                 textShadow: '0 0 10px #00ffff', boxShadow: '0 0 22px rgba(0,255,255,0.3)',
                 cursor: 'pointer',
               }}>
                 START RACE
-              </div>
+              </button>
               <div style={{ color: '#444', fontSize: 13, marginTop: 28, textAlign: 'center', padding: '0 20px' }}>
                 ← → or A / D to steer · tap left / right on mobile
               </div>
@@ -653,14 +670,15 @@
               <div style={{ color: '#ff44ff', fontSize: 16, marginBottom: 46, textShadow: '0 0 6px #ff44ff' }}>
                 BEST: {highScore.toLocaleString()}
               </div>
-              <div style={{
+              <button data-testid="start-btn" onClick={() => startRef.current()} style={{
+                background: 'transparent', fontFamily: 'inherit',
                 border: '2px solid #00ffff', padding: '13px 52px',
                 color: '#00ffff', fontSize: 18, letterSpacing: 4,
                 textShadow: '0 0 10px #00ffff', boxShadow: '0 0 22px rgba(0,255,255,0.3)',
                 cursor: 'pointer',
               }}>
                 RACE AGAIN
-              </div>
+              </button>
             </div>
           )}
         </div>

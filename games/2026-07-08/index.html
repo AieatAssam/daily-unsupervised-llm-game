@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #060012; overflow: hidden; touch-action: none; user-select: none; }
     #root { width: 100vw; height: 100vh; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
 <div id="root"></div>
@@ -107,12 +108,12 @@ function App() {
   const g = useRef({
     phase:'start', nodes:[], edges:[], crossing:new Set(), crossCount:0,
     drag:null, dragOX:0, dragOY:0, particles:[],
-    time:90, score:0, combo:0, level:1,
+    time:60, score:0, combo:0, level:1,
     highScore:Number(localStorage.getItem('tangleRushHi')||0),
     flash:null, flashT:0, levelDone:false, nextT:0, uiT:0,
   });
   const [ui, setUI] = useState({
-    phase:'start', score:0, combo:0, level:1, time:90, crossCount:0,
+    phase:'start', score:0, combo:0, level:1, time:60, crossCount:0,
     highScore:Number(localStorage.getItem('tangleRushHi')||0),
   });
 
@@ -138,11 +139,11 @@ function App() {
 
   const startGame = useCallback(() => {
     const s = g.current;
-    s.phase='playing'; s.score=0; s.combo=0; s.level=1; s.time=90;
+    s.phase='playing'; s.score=0; s.combo=0; s.level=1; s.time=60;
     s.highScore=Number(localStorage.getItem('tangleRushHi')||0);
     localStorage.setItem('tangleRushHi', String(s.highScore));
     initLevel(1);
-    setUI(u=>({...u,phase:'playing',score:0,combo:0,level:1,time:90,crossCount:0}));
+    setUI(u=>({...u,phase:'playing',score:0,combo:0,level:1,time:60,crossCount:0}));
   }, [initLevel]);
 
   /* ── Render loop ── */
@@ -156,7 +157,7 @@ function App() {
     window.addEventListener('resize', resize);
 
     const draw = (t) => {
-      const dt = Math.min((t-lastT)/1000, 0.05);
+      const dt = Math.min((t-lastT)/1000, 0.25); // only timers use it, so slow frames may count in full
       lastT = t;
       const s = g.current;
       const W=canvas.width, H=canvas.height;
@@ -173,7 +174,7 @@ function App() {
           s.time -= dt;
           if (s.time<=0) {
             s.time=0; s.phase='gameover';
-            if(s.score>s.highScore){s.highScore=s.score;localStorage.setItem('tangleRushHi',s.score);}
+            if(s.score>s.highScore){s.highScore=s.score;localStorage.setItem('tangleRushHi',s.score);localStorage.setItem('arcade.2026-07-08.best',String(s.score));}
             tone(130,'sawtooth',0.6,0.3); tone(110,'sawtooth',0.8,0.2);
             setUI(u=>({...u,phase:'gameover',score:s.score,highScore:s.highScore}));
           }
@@ -181,7 +182,7 @@ function App() {
           s.nextT -= dt;
           if (s.nextT<=0) {
             s.level++;
-            s.time=Math.min(s.time+22, Math.max(28, 90-(s.level-1)*4));
+            s.time=Math.min(s.time+22, Math.max(28, 60-(s.level-1)*4));
             initLevel(s.level);
             s.levelDone=false;
             setUI(u=>({...u,level:s.level}));
@@ -196,11 +197,10 @@ function App() {
           const e=s.edges[i], n1=s.nodes[e.a], n2=s.nodes[e.b];
           const cross=s.crossing.has(i);
           ctx.beginPath(); ctx.moveTo(n1.x,n1.y); ctx.lineTo(n2.x,n2.y);
-          ctx.lineWidth = cross ? 2.5 : 2;
           ctx.strokeStyle = cross ? '#ff2255' : '#00ddbb';
-          ctx.shadowColor = cross ? '#ff2255' : '#00ddbb';
-          ctx.shadowBlur = cross ? 10 : 7;
-          ctx.stroke();
+          // The glow is a wide, faint line: blurred shadows this long halve the frame rate.
+          ctx.globalAlpha = 0.25; ctx.lineWidth = cross ? 9 : 7; ctx.stroke();
+          ctx.globalAlpha = 1; ctx.lineWidth = cross ? 2.5 : 2; ctx.stroke();
         }
         ctx.shadowBlur=0;
 
@@ -221,7 +221,7 @@ function App() {
         s.particles=s.particles.filter(p=>p.life>0);
         for(const p of s.particles){
           p.x+=p.vx; p.y+=p.vy; p.vx*=0.94; p.vy*=0.94; p.life-=p.decay;
-          ctx.beginPath(); ctx.arc(p.x,p.y,p.r*p.life,0,Math.PI*2);
+          ctx.beginPath(); ctx.arc(p.x,p.y,Math.max(0, p.r*p.life),0,Math.PI*2);
           ctx.globalAlpha=p.life; ctx.fillStyle=p.color; ctx.fill();
         }
         ctx.globalAlpha=1;
@@ -334,6 +334,10 @@ function App() {
     WebkitBackgroundClip:'text',WebkitTextFillColor:'transparent',
   };
 
+  window.__game = {
+    phase: ui.phase === 'start' ? 'menu' : ui.phase === 'gameover' ? 'over' : 'playing', score: ui.score,
+    get web() { const s = g.current; return { level: s.level, done: s.levelDone, nodes: s.nodes.map(n => ({ x: n.x, y: n.y })) }; },
+  };
   return (
     <div style={{width:'100vw',height:'100vh',position:'relative',userSelect:'none'}}>
       <canvas
@@ -342,7 +346,7 @@ function App() {
         onMouseDown={handleDown}
         onMouseMove={handleMove}
         onMouseUp={handleUp}
-        onTouchStart={e=>{e.preventDefault();handleDown(e);}}
+        onTouchStart={handleDown}
         onTouchEnd={e=>{e.preventDefault();handleUp(e);}}
       />
 
@@ -383,7 +387,7 @@ function App() {
             </div>
           </div>
           <div style={{color:'#777',fontSize:13}}>Get ALL crossings to zero — race the clock!</div>
-          <button style={btn} onClick={startGame}>PLAY</button>
+          <button data-testid="start-btn" style={btn} onClick={startGame}>PLAY</button>
           {ui.highScore>0&&<div style={{color:'#ffdd00',marginTop:14,fontSize:13}}>BEST: {ui.highScore}</div>}
         </div>
       )}
@@ -396,7 +400,7 @@ function App() {
           <div style={{color:'#cc77ff',fontSize:26,marginBottom:6}}>Score: {ui.score}</div>
           <div style={{color:'#ffdd00',fontSize:16,marginBottom:4}}>Best: {ui.highScore}</div>
           <div style={{color:'#777',fontSize:13}}>Reached level {ui.level}</div>
-          <button style={btn} onClick={startGame}>PLAY AGAIN</button>
+          <button data-testid="start-btn" style={btn} onClick={startGame}>PLAY AGAIN</button>
         </div>
       )}
     </div>

@@ -12,7 +12,8 @@
     html, body { width: 100%; height: 100%; background: #08001a; overflow: hidden; }
     #root { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
     button:focus { outline: none; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -119,14 +120,22 @@
         const state = gs.current;
         const { W, H, cx, cy } = state;
 
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
         const loop = () => {
+          const attract = hold.current;
           /* ── Update ─────────────────────────────────────────────────── */
+          for (let n = stepsDue(); n > 0 && !state.done; n--) {
           state.bgT   += 0.022;
           state.flashT = Math.max(0, state.flashT - 1);
           state.spawnT++;
           state.diffT++;
-
-          const attract = hold.current;
 
           /* spawn */
           if (state.spawnT >= state.spawnInt) {
@@ -185,6 +194,7 @@
             p.life -= p.dec;
             return p.life > 0;
           });
+          }
 
           /* ── Draw ───────────────────────────────────────────────────── */
           /* background */
@@ -271,7 +281,7 @@
           /* particles */
           state.parts.forEach(p => {
             ctx.fillStyle = `rgba(${p.rgb},${p.life})`;
-            ctx.beginPath(); ctx.arc(p.x,p.y, p.r*p.life, 0, Math.PI*2); ctx.fill();
+            ctx.beginPath(); ctx.arc(p.x,p.y, Math.max(0, p.r*p.life), 0, Math.PI*2); ctx.fill();
           });
 
           /* player magnet (center) */
@@ -333,6 +343,7 @@
           if (state.done) {
             const best = Math.max(state.score, parseInt(localStorage.getItem('polarityRushHighScore')||'0'));
             localStorage.setItem('polarityRushHighScore', String(best));
+            localStorage.setItem('arcade.2026-04-16.best', String(best));
             setHiScore(best);
             setFinalScore(state.score);
             setScreen('over');
@@ -351,19 +362,17 @@
         if (screen !== 'play') return;
         const on  = () => { hold.current = true;  sndToggle(true); };
         const off = () => { hold.current = false; sndToggle(false); };
-        const kd  = e => { if (e.code === 'Space') { e.preventDefault(); on(); } };
+        const kd  = e => { if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) on(); } };
         const ku  = e => { if (e.code === 'Space') off(); };
-        window.addEventListener('mousedown',  on);
-        window.addEventListener('mouseup',    off);
-        window.addEventListener('touchstart', on,  { passive: true });
-        window.addEventListener('touchend',   off, { passive: true });
+        window.addEventListener('pointerdown',   on);
+        window.addEventListener('pointerup',     off);
+        window.addEventListener('pointercancel', off);
         window.addEventListener('keydown',    kd);
         window.addEventListener('keyup',      ku);
         return () => {
-          window.removeEventListener('mousedown',  on);
-          window.removeEventListener('mouseup',    off);
-          window.removeEventListener('touchstart', on);
-          window.removeEventListener('touchend',   off);
+          window.removeEventListener('pointerdown',   on);
+          window.removeEventListener('pointerup',     off);
+          window.removeEventListener('pointercancel', off);
           window.removeEventListener('keydown',    kd);
           window.removeEventListener('keyup',      ku);
         };
@@ -389,12 +398,16 @@
         pointerEvents:'all',    // re-enable on buttons
       });
 
+      window.__game = {
+        get phase() { return ({ start: 'menu', over: 'over' }[screen] || 'playing'); },
+        get score() { return gs.current?.score || 0; },
+        // How far each orb is from the middle, and whether it is a good one.
+        get orbs() { const g = gs.current; return g ? g.orbs.map(o => ({ good: o.type === 'b', from: Math.hypot(o.x - g.cx, o.y - g.cy) })) : []; },
+      };
+
       return (
-        // Clicking the container starts game when not already playing
         <div
-          style={{ position:'relative', width:W, height:H, cursor: screen !== 'play' ? 'pointer' : 'default' }}
-          onClick={screen !== 'play' ? startGame : undefined}
-        >
+          style={{ position:'relative', width:W, height:H }}>
           <canvas ref={cvs} width={W} height={H} style={{ display:'block' }} />
 
           {/* ── Start screen ─────────────────────────────────────────────── */}
@@ -428,7 +441,7 @@
                 Cyan orbs score · Red orbs kill.
               </div>
 
-              <button style={btn('#00ffcc')} onClick={e=>{e.stopPropagation();startGame();}}>
+              <button data-testid="start-btn" style={btn('#00ffcc')} onClick={e=>{e.stopPropagation();startGame();}}>
                 PLAY
               </button>
               {hiScore > 0 && (
@@ -451,7 +464,7 @@
               </div>
               <div style={{ color:'rgba(255,255,255,0.38)', fontSize:12, marginBottom:10 }}>SCORE</div>
               <div style={{ fontSize:16, color:'#ffcc00' }}>BEST: {hiScore}</div>
-              <button style={btn('#00ffcc')} onClick={e=>{e.stopPropagation();startGame();}}>
+              <button data-testid="start-btn" style={btn('#00ffcc')} onClick={e=>{e.stopPropagation();startGame();}}>
                 RETRY
               </button>
             </div>

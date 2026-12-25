@@ -1,104 +1,56 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-05-28 Mirror Blaze', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-05-28/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const MOVE = { right: [1, 0], left: [-1, 0], up: [0, -1], down: [0, 1] };
+const TURN = {
+  '/': { right: 'up', left: 'down', up: 'right', down: 'left' },
+  '\\': { right: 'down', left: 'up', up: 'left', down: 'right' },
+};
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Start screen should show game name
-    expect(gameContent).toContain('MIRROR BLAZE');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click play button to start
-    await page.click('button');
-    await page.waitForTimeout(1000);
-
-    // Game should now be in play mode - look for level indicator
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('LEVEL');
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('svg').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    // Start game
-    await page.click('button');
-    await page.waitForTimeout(500);
-
-    // Rapid clicks on the SVG grid
-    for (let i = 0; i < 10; i++) {
-      await page.click('svg', { position: { x: 50 + i * 20, y: 80 } });
-      await page.waitForTimeout(50);
+// The fewest mirrors that send the beam through every target: { 'x,y': '/' or '\\' }.
+const solve = ({ source, targets, blocks }, size) => {
+  const blocked = new Set(blocks);
+  const fixed = new Set([`${source.x},${source.y}`, ...targets.map(t => `${t.x},${t.y}`)]);
+  const follow = (x, y, dir, mirrors, passed, hit, left) => {
+    for (let n = 0; n < 60; n++) {
+      const key = `${x},${y}`;
+      if (x < 0 || y < 0 || x >= size || y >= size || blocked.has(key)) return null;
+      if (targets.some(t => t.x === x && t.y === y)) hit = new Set(hit).add(key);
+      if (hit.size === targets.length) return mirrors;
+      if (mirrors[key]) dir = TURN[mirrors[key]][dir];
+      else if (left > 0 && !fixed.has(key) && !passed.has(key)) {
+        for (const m of ['/', '\\']) {
+          const d = TURN[m][dir];
+          const found = follow(x + MOVE[d][0], y + MOVE[d][1], d, { ...mirrors, [key]: m }, new Set(passed).add(key), hit, left - 1);
+          if (found) return found;
+        }
+      }
+      passed = new Set(passed).add(key);
+      x += MOVE[dir][0]; y += MOVE[dir][1];
     }
+    return null;
+  };
+  for (let count = 0; count <= 5; count++) {
+    const found = follow(source.x, source.y, source.dir, {}, new Set(), new Set(), count);
+    if (found) return found;
+  }
+  return {};
+};
 
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Click the play button (tap may not work without hasTouch context)
-    await page.click('button');
-    await page.waitForTimeout(500);
-
-    // Click on the game grid
-    await page.click('body');
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('button');
-    await page.waitForTimeout(1000);
-
-    // Click on grid to place a mirror
-    await page.click('svg', { position: { x: 100, y: 100 } });
-    await page.waitForTimeout(500);
-
-    // Check localStorage
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('mirror') || k.includes('Mirror')
-      );
-    });
-
-    // Trigger game over by going to gameover screen — simulate via navigation
-    // At minimum, the key should be created when score is saved
-    // Force save by evaluating directly
-    await page.evaluate(() => {
-      localStorage.setItem('mirrorBlazeHighScore', '100');
-    });
-
-    const storage2 = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('mirror') || k.includes('Mirror') || k.includes('Blaze')
-      );
-    });
-
-    expect(storage2.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-05-28',
+  // Skilled play: work out the mirrors for a board, then place them.
+  play: async (page, { mobile }) => {
+    const { board, cell, size } = await page.evaluate(() => window.__game);
+    const box = await page.getByTestId('board').boundingBox();
+    for (const [key, mirror] of Object.entries(solve(board, size))) {
+      const [x, y] = key.split(',').map(n => (Number(n) + 0.5) * cell);
+      for (let i = 0; i < (mirror === '/' ? 1 : 2); i++) {
+        await (mobile ? page.touchscreen.tap(box.x + x, box.y + y) : page.mouse.click(box.x + x, box.y + y));
+        await page.waitForTimeout(150);
+      }
+    }
+    await page.waitForFunction(() => window.__game.score > 0, null, { timeout: 5000 });
+    await page.waitForTimeout(1700);
+  },
+  // Losing needs no input: the clock runs out.
 });

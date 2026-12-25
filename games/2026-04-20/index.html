@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #080010; overflow: hidden; font-family: 'Courier New', monospace; user-select: none; touch-action: none; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -127,14 +128,23 @@
         let lastTs = null;
         let uiTick = 0;
 
+        const pull = g => g.phase === 'playing' ? g.blocks.reduce((sum, b) => sum + b.d, 0) / BHALF * 0.1 * Math.min(2, 1 + g.elapsed / 60) : 0;
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[G.current.phase] || 'playing'; },
+          get score() { return Math.floor(G.current.score); },
+          get blocks() { return G.current.blocks.map(b => ({ at: b.d / BHALF, speed: b.vd / BHALF })); }, // -1 to 1 along the beam
+          get pull() { return pull(G.current) / (2 * MAXA); }, // how far the load tilts the beam, in widths of the screen
+        };
+
         function loop(ts) {
           if (!lastTs) lastTs = ts;
-          const dt = Math.min((ts - lastTs) / 1000, 0.05);
+          const dt = Math.min((ts - lastTs) / 1000, 0.1);
           lastTs = ts;
           const g = G.current;
 
           const mxn = touchRef.current !== null ? touchRef.current : mouseRef.current;
-          const targetAngle = (mxn - 0.5) * 2 * MAXA;
+          // The load pulls its own side down, more so as time goes on: a beam left alone tips over.
+          const targetAngle = Math.max(-MAXA, Math.min(MAXA, (mxn - 0.5) * 2 * MAXA + pull(g)));
 
           // ── STATE UPDATE ──────────────────────────────────────────────
           if (g.phase === 'playing') {
@@ -195,6 +205,7 @@
                   if (Math.floor(g.score) > prev) {
                     localStorage.setItem(LS_KEY, String(Math.floor(g.score)));
                   }
+                  localStorage.setItem('arcade.2026-04-20.best', String(Math.max(prev, Math.floor(g.score))));
                   sndOver();
                 }
               }
@@ -347,7 +358,7 @@
             ctx.shadowColor = p.color;
             ctx.shadowBlur  = 8;
             ctx.fillStyle   = p.color;
-            ctx.beginPath(); ctx.arc(p.x, p.y, 3.5 * p.life, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0, 3.5 * p.life), 0, Math.PI * 2); ctx.fill();
             ctx.restore();
           }
 
@@ -422,17 +433,11 @@
           const r = canvas.getBoundingClientRect();
           mouseRef.current = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
         };
-        const onClick = () => {
-          const g = G.current;
-          if (g && (g.phase === 'start' || g.phase === 'gameover')) startRef.current?.();
-        };
         const onTouchStart = (e) => {
           e.preventDefault();
           const r = canvas.getBoundingClientRect();
           const t = e.touches[0];
           touchRef.current = Math.max(0, Math.min(1, (t.clientX - r.left) / r.width));
-          const g = G.current;
-          if (g && (g.phase === 'start' || g.phase === 'gameover')) startRef.current?.();
         };
         const onTouchMove = (e) => {
           e.preventDefault();
@@ -443,7 +448,6 @@
         const onTouchEnd = () => { touchRef.current = null; };
 
         window.addEventListener('mousemove', onMouseMove);
-        canvas.addEventListener('click', onClick);
         canvas.addEventListener('touchstart', onTouchStart, { passive: false });
         canvas.addEventListener('touchmove',  onTouchMove,  { passive: false });
         canvas.addEventListener('touchend',   onTouchEnd);
@@ -451,7 +455,6 @@
         return () => {
           cancelAnimationFrame(rafRef.current);
           window.removeEventListener('mousemove', onMouseMove);
-          canvas.removeEventListener('click', onClick);
           canvas.removeEventListener('touchstart', onTouchStart);
           canvas.removeEventListener('touchmove',  onTouchMove);
           canvas.removeEventListener('touchend',   onTouchEnd);
@@ -479,14 +482,15 @@
                 TILT RUSH
               </div>
               <div style={{ color: '#ff00ff', fontSize: 13, fontFamily: 'monospace', textShadow: '0 0 8px #ff00ff', textAlign: 'center', lineHeight: 1.8, padding: '0 28px' }}>
-                Balance neon blocks on the beam!<br />
-                Move mouse left/right to tilt.<br />
+                Balance neon blocks on the beam: their weight tips it.<br />
+                Move the mouse, or drag a finger, left or right to tilt.<br />
                 Don't let any blocks fall off!
               </div>
               <div style={{ color: '#666', fontSize: 12, fontFamily: 'monospace', marginTop: 6 }}>
                 BEST: {hs.toLocaleString()}
               </div>
               <button
+                data-testid="start-btn"
                 onClick={() => startRef.current?.()}
                 style={{
                   marginTop: 14, background: '#00ffff', color: '#000',
@@ -524,6 +528,7 @@
                 BEST: {Math.max(hs, ui.score).toLocaleString()}
               </div>
               <button
+                data-testid="start-btn"
                 onClick={() => startRef.current?.()}
                 style={{
                   background: '#00ffff', color: '#000',

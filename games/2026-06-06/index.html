@@ -21,7 +21,13 @@
       -webkit-user-select: none;
     }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -194,7 +200,9 @@
         }
 
         // Circle-circle collisions
+        // Four passes, so that a full jar pushes orbs up instead of squeezing them into each other.
         const orbs = g.orbs;
+        for (let pass = 0; pass < 4; pass++)
         for (let i = 0; i < orbs.length; i++) {
           for (let j = i + 1; j < orbs.length; j++) {
             const a = orbs[i], b = orbs[j];
@@ -210,8 +218,8 @@
               const rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
               if (rv < 0) {
                 const imp = rv * 0.58;
-                a.vx -= imp * nx; a.vy -= imp * ny;
-                b.vx += imp * nx; b.vy += imp * ny;
+                a.vx += imp * nx; a.vy += imp * ny;
+                b.vx -= imp * nx; b.vy -= imp * ny;
               }
             }
           }
@@ -230,7 +238,7 @@
             if (a.lvl !== b.lvl || a.lvl >= MAX_LVL) continue;
             const dx = b.x - a.x, dy = b.y - a.y;
             const d2 = dx*dx + dy*dy;
-            const md = a.r + b.r - 4;
+            const md = a.r + b.r + 2; // touching is enough, as orbs no longer overlap
             if (d2 < md * md) {
               remove.add(a.id); remove.add(b.id);
               const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
@@ -281,12 +289,15 @@
       function checkGameOver(g) {
         const now = performance.now();
         for (const o of g.orbs) {
-          // Top of orb above danger line and nearly stationary
-          if (o.y - o.r < DROP_Y + 2 && Math.abs(o.vy) < 2.5) {
+          // Two seconds with its top above the danger line. A falling orb passes the line much sooner,
+          // and orbs in a full jar are never quite still, so speed says nothing here.
+          if (o.y - o.r < DROP_Y + 2) {
             if (!o.dangerTs) o.dangerTs = now;
             else if (now - o.dangerTs > 2000) {
               g.phase = 'over';
+              g.overAt = now;
               if (g.score > g.hi) { g.hi = g.score; localStorage.setItem('fusionDrop_highScore', g.hi); }
+              localStorage.setItem('arcade.2026-06-06.best', String(g.hi));
               playOver(audio.current);
               setUi({ phase: 'over', score: g.score, hi: g.hi });
               return;
@@ -525,9 +536,30 @@
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { ensureAudio(); startGame(); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { idle: 'menu', over: 'over' }[gs.current.phase] || 'playing'; },
+          get score() { return gs.current.score; },
+          get ready() { return gs.current.canDrop; },
+          get orb() { return gs.current.cur; },
+          get orbs() { return gs.current.orbs.map(o => ({ x: o.x / W, top: o.y - o.r, size: o.lvl })); },
+        };
+        // How many 60ths of a second have passed, so that the game runs at one speed on every screen.
+        let stepAt = performance.now();
+        const stepsDue = () => {
+          const now = performance.now();
+          const n = Math.min(5, Math.floor((now - stepAt) * 0.06 + 0.1));
+          stepAt = n === 5 ? now : stepAt + n / 0.06;
+          return n;
+        };
         const tick = () => {
           const g = gs.current;
-          if (g.phase === 'play') {
+          startBtn.hidden = g.phase === 'play';
+          startBtn.textContent = g.phase === 'over' ? 'RETRY' : 'START';
+          for (let n = stepsDue(); n > 0 && g.phase === 'play'; n--) {
             physicsStep(g);
             checkMerges(g);
             updateParticles(g);
@@ -558,13 +590,13 @@
       const onClick = useCallback((e) => {
         ensureAudio();
         const g = gs.current;
+        if (g.phase === 'over' && performance.now() - g.overAt < 800) return; // a late drop must not skip the result
         if (g.phase === 'idle' || g.phase === 'over') { startGame(); return; }
         const canvas = canvasRef.current;
         if (canvas) drop(gs.current.curX);
       }, [ensureAudio, startGame, drop]);
 
       const onTouchMove = useCallback((e) => {
-        e.preventDefault();
         const canvas = canvasRef.current;
         if (canvas) gs.current.curX = getTouchX(e, canvas);
       }, []);
@@ -576,6 +608,7 @@
         const canvas = canvasRef.current;
         if (!canvas) return;
         const x = getTouchX(e, canvas);
+        if (g.phase === 'over' && performance.now() - g.overAt < 800) return; // a late drop must not skip the result
         if (g.phase === 'idle' || g.phase === 'over') { startGame(); return; }
         g.curX = x;
         drop(x);

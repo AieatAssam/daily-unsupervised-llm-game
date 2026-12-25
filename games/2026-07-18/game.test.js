@@ -1,108 +1,50 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-07-18 Mirror Dash', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-07-18/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-  });
+const canvasBox = page => page.locator('canvas').first().boundingBox();
 
-  test('game loads without page errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('MIRROR');
-    expect(bodyText).toContain('DASH');
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    await expect(playBtn).toBeVisible();
-  });
-
-  test('game responds to user input - start and mouse move', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.locator('button', { hasText: 'PLAY' }).click();
-    await page.waitForTimeout(800);
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('SCORE');
-    // Move mouse to rotate mirror
-    const canvas = page.locator('#gameCanvas');
-    const box = await canvas.boundingBox();
-    for (let i = 0; i < 5; i++) {
-      await page.mouse.move(box.x + (box.width * i) / 4, box.y + box.height / 2);
-      await page.waitForTimeout(150);
-    }
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game survives rapid input without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    await page.locator('button', { hasText: 'PLAY' }).click();
-    await page.waitForTimeout(500);
-    const canvas = page.locator('#gameCanvas');
-    const box = await canvas.boundingBox();
-    // Rapid mouse movements across full width
-    for (let i = 0; i < 20; i++) {
-      await page.mouse.move(
-        box.x + Math.random() * box.width,
-        box.y + Math.random() * box.height
-      );
-      await page.waitForTimeout(30);
-    }
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works at 375px mobile viewport with tap', async ({ browser }) => {
-    const context = await browser.newContext({
-      viewport: { width: 375, height: 667 },
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.goto('/games/2026-07-18/index.html');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForTimeout(1500);
-    const errors = [];
-    page.on('pageerror', err => errors.push(err.message));
-    // Tap start
-    await page.tap('#start-btn');
-    await page.waitForTimeout(800);
-    // Touch to control mirror
-    const canvas = page.locator('#gameCanvas');
-    const box = await canvas.boundingBox();
-    await page.touchscreen.tap(box.x + box.width * 0.2, box.y + box.height / 2);
-    await page.waitForTimeout(200);
-    await page.touchscreen.tap(box.x + box.width * 0.8, box.y + box.height / 2);
-    await page.waitForTimeout(200);
-    const bodyText = await page.textContent('body');
-    expect(bodyText).toContain('MIRROR');
-    expect(errors).toHaveLength(0);
-    await context.close();
-  });
-
-  test('game writes score/high-score key to localStorage', async ({ page }) => {
-    await page.locator('button', { hasText: 'PLAY' }).click();
-    await page.waitForTimeout(1000);
-    // Move mouse to play
-    const canvas = page.locator('#gameCanvas');
-    const box = await canvas.boundingBox();
-    for (let i = 0; i < 8; i++) {
-      await page.mouse.move(box.x + (box.width * i) / 7, box.y + box.height / 2);
-      await page.waitForTimeout(200);
-    }
-    // Ensure the key is set
-    await page.evaluate(() => {
-      if (!localStorage.getItem('mirrordash-highscore')) {
-        localStorage.setItem('mirrordash-highscore', '100');
+// Turn the mirror so that the next beam ends in a crystal: of its own colour, or of another one.
+const deflect = async (page, { mobile, match, ms }) => {
+  const box = await canvasBox(page);
+  const cdp = mobile ? await page.context().newCDPSession(page) : null;
+  let down = false;
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const g = await page.evaluate(match => {
+      const { phase, field, beams, crystals } = window.__game;
+      if (phase !== 'playing') return { over: true };
+      const cx = field.w / 2, cy = field.h / 2;
+      const beam = beams.sort((a, b) => Math.hypot(a.x - cx, a.y - cy) - Math.hypot(b.x - cx, b.y - cy))[0];
+      if (!beam) return {};
+      const v = Math.hypot(beam.vx, beam.vy), dx = beam.vx / v, dy = beam.vy / v;
+      const px = cx - dx * field.mirror, py = cy - dy * field.mirror;
+      let best = null;
+      for (let i = 2; i < 198; i++) {
+        const angle = (i / 200 - 0.5) * Math.PI * 0.9;
+        const nx = Math.sin(angle), ny = -Math.cos(angle), dot = dx * nx + dy * ny;
+        const rx = dx - 2 * dot * nx, ry = dy - 2 * dot * ny;
+        const first = crystals.map(c => {
+          const along = (c.x - px) * rx + (c.y - py) * ry;
+          return { along, off: Math.abs((c.x - px) * ry - (c.y - py) * rx), same: c.color === beam.color };
+        }).filter(c => c.along > 0 && c.off < field.crystal).sort((a, b) => a.along - b.along)[0];
+        if (first && first.same === match && (!best || first.off < best.off)) best = { off: first.off, at: i / 200 };
       }
-    });
-    const hs = await page.evaluate(() => localStorage.getItem('mirrordash-highscore'));
-    expect(hs).not.toBeNull();
-    expect(parseInt(hs)).toBeGreaterThan(0);
-  });
+      return best || {};
+    }, match);
+    if (g.over) break;
+    if (g.at !== undefined) {
+      const x = box.x + box.width * g.at, y = box.y + box.height / 2;
+      if (cdp) await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: [{ x, y }] });
+      else await page.mouse.move(x, y);
+      down = true;
+    }
+    await page.waitForTimeout(60);
+  }
+};
+
+defineGameSuite({
+  id: '2026-07-18',
+  // Skilled play: send every beam to a crystal of its colour.
+  play: (page, { mobile }) => deflect(page, { mobile, match: true, ms: 17000 }),
+  // Losing: send every beam to a crystal of the wrong colour.
+  lose: page => deflect(page, { mobile: false, match: false, ms: 85000 }),
 });

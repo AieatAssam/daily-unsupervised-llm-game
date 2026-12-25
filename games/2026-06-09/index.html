@@ -10,7 +10,13 @@
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #050015; overflow: hidden; }
-  </style>
+    [data-testid="start-btn"] {
+    position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); z-index: 20;
+    padding: 12px 40px; border: 2px solid #0ff; border-radius: 30px; background: #001a22; color: #fff;
+    font: bold 18px 'Courier New', monospace; letter-spacing: 2px; cursor: pointer; box-shadow: 0 0 18px #0ff8;
+  }
+  [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -106,12 +112,30 @@
           beep(440, 0.08, 'square', 0.18);
         };
 
-        canvas.addEventListener('click', doInput);
-        canvas.addEventListener('touchstart', e => { e.preventDefault(); doInput(); }, { passive: false });
+        const onTap = () => { if (G_.phase !== 'gameover') doInput(); }; // a late tap must not skip the result
+        canvas.addEventListener('pointerdown', onTap);
         const kd = e => { if (e.code === 'Space') { e.preventDefault(); doInput(); } };
         document.addEventListener('keydown', kd);
 
+        const startBtn = document.createElement('button');
+        startBtn.dataset.testid = 'start-btn';
+        startBtn.addEventListener('click', () => { resetGame(); beep(440, 0.08, 'square', 0.18); });
+        document.body.appendChild(startBtn);
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[G_.phase] || 'playing'; },
+          get score() { return G_.score; },
+          get swinging() { return G_.phase === 'playing'; },
+          // Is the claw over the wanted gem, or is that gem on no column's top?
+          get aim() {
+            const W = canvas.width, cw = W / COLS, tops = G_.gems.map(c => c[c.length - 1]);
+            const col = Math.floor((W / 2 + Math.sin(G_.swingT) * (W / 2 - cw / 2)) / cw);
+            return tops[col] === G_.target || (!tops.includes(G_.target) && tops[col] !== undefined);
+          },
+        };
+
         const draw = ts => {
+          startBtn.hidden = G_.phase !== 'start' && G_.phase !== 'gameover';
+          startBtn.textContent = G_.phase === 'gameover' ? 'RETRY' : 'START';
           const W = canvas.width, H = canvas.height;
           const dt = Math.min((ts - G_.lastT) / 1000, 0.05);
           G_.lastT = ts;
@@ -239,7 +263,8 @@
 
                 G_.level = Math.floor(G_.score / 800) + 1;
                 G_.swingSpeed = 1.2 + (G_.level - 1) * 0.28;
-                for (let c2 = 0; c2 < COLS; c2++) {
+                // Only a right grab refills the columns, so that wrong ones can empty them.
+                if (G_.combo > 0) for (let c2 = 0; c2 < COLS; c2++) {
                   while (G_.gems[c2].length < 3) G_.gems[c2].unshift(Math.floor(Math.random() * COLORS.length));
                 }
               } else {
@@ -254,6 +279,7 @@
               if (G_.lives <= 0) {
                 G_.hi = Math.max(G_.hi, G_.score);
                 localStorage.setItem('clawRush_highScore', String(G_.hi));
+                localStorage.setItem('arcade.2026-06-09.best', String(G_.hi));
                 G_.phase = 'gameover';
               } else {
                 G_.phase = 'retracting';
@@ -502,7 +528,7 @@
               ctx.shadowBlur = 22; ctx.shadowColor = '#00ffff';
               ctx.fillStyle = '#00ffff';
               ctx.font = `bold ${Math.max(15, W * 0.028)}px monospace`;
-              ctx.fillText('CLICK TO PLAY AGAIN', W / 2, H * 0.73);
+              ctx.fillText('RETRY OR SPACE TO PLAY AGAIN', W / 2, H * 0.73);
               ctx.shadowBlur = 0;
             }
           }
@@ -515,7 +541,7 @@
         return () => {
           cancelAnimationFrame(rafId);
           window.removeEventListener('resize', resize);
-          canvas.removeEventListener('click', doInput);
+          canvas.removeEventListener('pointerdown', onTap);
           document.removeEventListener('keydown', kd);
         };
       }, []);

@@ -219,6 +219,7 @@
     .hud-value { font-size: 17px; }
     .hearts { font-size: 15px; }
   }
+  [data-testid="start-btn"] { min-height: 48px; }
 </style>
 </head>
 <body>
@@ -336,7 +337,8 @@ function ensureCells(game, upTo) {
     if (i < 6) { game.cells.push('solid'); continue; }
     const minSpacing = Math.max(2, 5 - Math.floor(game.score / 200));
     const pGap = Math.min(0.42, 0.16 + game.score / 1500);
-    if (i - game.lastGapIndex >= minSpacing && Math.random() < pGap) {
+    const overdue = game.gapCount === 0 && i >= 9; // luck could keep the first gap away for half a minute
+    if (overdue || (i - game.lastGapIndex >= minSpacing && Math.random() < pGap)) {
       game.gapCount++;
       const golden = game.gapCount % 6 === 0;
       game.cells.push(golden ? 'golden' : 'gap');
@@ -785,6 +787,7 @@ function App() {
         const prevHigh = parseInt(localStorage.getItem('forgeAheadHighscore') || '0', 10);
         if (stats.score > prevHigh) {
           localStorage.setItem('forgeAheadHighscore', String(stats.score));
+          localStorage.setItem('arcade.2026-06-14.best', String(stats.score));
           setHighScore(stats.score);
           setIsNewHigh(true);
         }
@@ -828,6 +831,13 @@ function App() {
 
   const isMobile = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 
+  window.__game = {
+    phase: screen === 'start' ? 'menu' : screen === 'gameover' ? 'over' : 'playing', score: gameRef.current?.score || 0,
+    get gapAhead() {
+      const g = gameRef.current;
+      return !!g && ['gap', 'golden'].includes(g.cells[Math.floor(g.progress) + LOOKAHEAD]);
+    },
+  };
   return (
     <div className="app">
       <div className="hud">
@@ -877,7 +887,7 @@ function App() {
               <span className="gold-tag">GOLDEN</span> gaps worth triple points.
               Miss one and you lose a life as your combo collapses.
             </p>
-            <button className="btn" onClick={startGame}>START</button>
+            <button data-testid="start-btn" className="btn" onClick={startGame}>START</button>
             <p className="controls-hint">
               {isMobile ? 'Tap anywhere to forge the next tile' : 'Click or press SPACE / ↑ to forge the next tile'}
             </p>
@@ -899,7 +909,7 @@ function App() {
                 <div className="stat-value">x{Math.min(MAX_MULT, 1 + Math.floor(finalStats.combo / COMBO_PER_MULT))}</div>
               </div>
             </div>
-            <button className="btn" onClick={startGame}>FORGE AGAIN</button>
+            <button data-testid="start-btn" className="btn" onClick={startGame}>FORGE AGAIN</button>
           </div>
         )}
       </div>

@@ -11,7 +11,8 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { background: #050010; overflow: hidden; }
     canvas { display: block; }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
   <div id="root"></div>
@@ -113,6 +114,7 @@
         const isNew = gs.score > prev;
         if (isNew) localStorage.setItem(HS_KEY, String(gs.score));
         const hi = Math.max(gs.score, prev);
+        localStorage.setItem('arcade.2026-04-26.best', String(hi));
         setUi(p => ({ ...p, phase: 'gameover', score: gs.score, highScore: hi, isNewHigh: isNew }));
       }, []);
 
@@ -165,7 +167,7 @@
 
         const tick = (now) => {
           rafRef.current = requestAnimationFrame(tick);
-          const dt = Math.min((now - prev) / 16.667, 3);
+          const dt = Math.min((now - prev) / 16.667, 6);
           prev = now;
 
           const ctx = canvas.getContext('2d');
@@ -421,6 +423,8 @@
         const onKey = (e) => {
           const gs = gsRef.current;
           if ((e.key === ' ' || e.key === 'Enter') && (!gs || !gs.running)) {
+            if (e.repeat) return;
+            e.preventDefault();
             initAudio(); startGame(); return;
           }
           if (!gs || !gs.running) return;
@@ -450,9 +454,16 @@
 
       const { phase, score, combo, lives, playerColor, highScore, isNewHigh } = ui;
 
+      window.__game = {
+        get phase() { return ({ start: 'menu', gameover: 'over' }[phase] || 'playing'); },
+        get score() { return gsRef.current?.score || 0; },
+        get orb() { return gsRef.current?.playerColor; },
+        get gate() { return gsRef.current?.gates.find(g => !g.checked)?.colorIdx ?? null; }, // the next one's colour
+      };
+
       return (
         <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
-          <canvas ref={canvasRef} onClick={() => { if (phase !== 'playing') { initAudio(); startGame(); } }} />
+          <canvas ref={canvasRef} />
 
           {/* Playing HUD */}
           {phase === 'playing' && (
@@ -493,6 +504,7 @@
                 {COLORS.map((c, i) => (
                   <button
                     key={i}
+                    data-testid="color"
                     onPointerDown={(e) => { e.preventDefault(); initAudio(); switchColor(i); }}
                     style={{
                       width: 68, height: 68, borderRadius: 10,
@@ -551,6 +563,7 @@
                 </p>
               )}
               <button
+                data-testid="start-btn"
                 onClick={() => { initAudio(); startGame(); }}
                 style={{
                   marginTop: 6, padding: '15px 50px', fontSize: 21,
@@ -611,6 +624,7 @@
                 BEST: {highScore}
               </p>
               <button
+                data-testid="start-btn"
                 onClick={() => { initAudio(); startGame(); }}
                 style={{
                   marginTop: 10, padding: '13px 42px', fontSize: 19,

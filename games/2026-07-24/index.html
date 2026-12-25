@@ -97,7 +97,8 @@
       text-shadow: 0 0 8px #0ff;
       margin-bottom: 32px;
     }
-  </style>
+    [data-testid="start-btn"] { min-height: 48px; }
+</style>
 </head>
 <body>
 <div id="root"></div>
@@ -455,7 +456,7 @@ function drawGame(canvas, g) {
   g.particles.forEach(p => {
     ctx.globalAlpha = p.life;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, Math.max(0, p.r * p.life), 0, Math.PI * 2);
     ctx.fillStyle = p.col;
     ctx.fill();
   });
@@ -557,10 +558,16 @@ function App() {
     if (!localStorage.getItem(LS_KEY)) localStorage.setItem(LS_KEY, '0');
 
     cancelAnimationFrame(rafRef.current);
+    // The game steps at 60 per second whatever the screen's refresh rate.
+    const STEP = 1000 / 60;
+    let last = performance.now(), behind = 0;
     const loop = () => {
       const g = gameRef.current;
       if (!g || stateRef.current !== 'playing') return;
-      updateGame(g);
+      const now = performance.now();
+      behind = Math.min(behind + now - last, 150);
+      last = now;
+      while (behind >= STEP) { updateGame(g); behind -= STEP; }
       drawGame(canvas, g);
       rafRef.current = requestAnimationFrame(loop);
     };
@@ -627,6 +634,7 @@ function App() {
         sfx.capture(scored.length);
         const hs = Math.max(g.score, parseInt(localStorage.getItem(LS_KEY) || '0'));
         localStorage.setItem(LS_KEY, String(hs));
+        localStorage.setItem('arcade.2026-07-24.best', String(hs));
         setHiScore(hs);
       } else {
         g.combo = 0;
@@ -646,6 +654,7 @@ function App() {
           sfx.over();
           const finalHs = Math.max(g.score, parseInt(localStorage.getItem(LS_KEY) || '0'));
           localStorage.setItem(LS_KEY, String(finalHs));
+          localStorage.setItem('arcade.2026-07-24.best', String(finalHs));
           setGoScore(g.score);
           setHiScore(finalHs);
           setScreen('dead');
@@ -669,12 +678,7 @@ function App() {
     sfx.extend();
   }, []);
 
-  const handleClick = useCallback((e) => resolveClick(e.clientX, e.clientY), [resolveClick]);
-
-  const handleTouch = useCallback((e) => {
-    e.preventDefault();
-    resolveClick(e.touches[0].clientX, e.touches[0].clientY);
-  }, [resolveClick]);
+  const handlePress = useCallback((e) => resolveClick(e.clientX, e.clientY), [resolveClick]);
 
   const handleMouseMove = useCallback((e) => {
     if (stateRef.current !== 'playing') return;
@@ -692,13 +696,19 @@ function App() {
     g.hovered = nearest;
   }, []);
 
+  window.__game = {
+    phase: screen === 'playing' ? 'playing' : screen === 'dead' ? 'over' : 'menu',
+    get score() { return gameRef.current ? gameRef.current.score : 0; },
+    get pegs() { return gameRef.current ? gameRef.current.pegs.map(p => ({ x: p.x, y: p.y })) : []; },
+    get enemies() { return gameRef.current ? gameRef.current.enemies.map(e => ({ x: e.x, y: e.y, bomb: e.type === 'bomb' })) : []; },
+  };
+
   return (
     <>
       <canvas
         ref={canvasRef}
-        onClick={handleClick}
+        onPointerDown={handlePress}
         onMouseMove={handleMouseMove}
-        onTouchStart={handleTouch}
       />
 
       {screen === 'title' && (
@@ -712,7 +722,7 @@ function App() {
             and capture all enemies inside for points!<br />
             Avoid <span style={{color:'#f44'}}>red bombs</span> — they cost a life.
           </div>
-          <button id="start-btn" onClick={startGame}>PLAY</button>
+          <button id="start-btn" data-testid="start-btn" onClick={startGame}>PLAY</button>
           <div className="hint">
             Click pegs → draw thread · Click first peg (✓) to close &amp; capture · Click empty to cancel<br />
             Mobile: Tap pegs &nbsp;|&nbsp; <span style={{color:'#ffcc00'}}>★ gold</span> = 200pts &nbsp;
@@ -727,7 +737,7 @@ function App() {
           <div className="go-title">GAME OVER</div>
           <div className="go-score">{goScore.toLocaleString()}</div>
           <div className="hi-line">BEST&nbsp;&nbsp;{hiScore.toLocaleString()}</div>
-          <button id="start-btn" onClick={startGame}>PLAY AGAIN</button>
+          <button id="start-btn" data-testid="start-btn" onClick={startGame}>PLAY AGAIN</button>
         </div>
       )}
     </>
