@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Steam Twins</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@8.1.9/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05040d; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { width: 100%; height: 100%; }
+  .app {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    background: radial-gradient(circle at 50% 0%, #121c38 0%, #0a0e20 55%, #040308 100%);
+    color: #fff; overflow: hidden;
+  }
+  .hud {
+    height: 58px; flex: none; display: flex; justify-content: space-around; align-items: center;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+  }
+  .stat { display: flex; flex-direction: column; align-items: center; min-width: 80px; }
+  .lbl { font-size: 11px; letter-spacing: 2px; color: #7d8ab8; }
+  .val { font-size: 22px; font-weight: 800; text-shadow: 0 0 10px rgba(79,232,255,0.6); }
+  .mult { font-size: 22px; font-weight: 800; color: #9dff7a; text-shadow: 0 0 10px rgba(157,255,122,0.7); }
+  .stage { flex: 1; position: relative; min-height: 0; margin: 0 6px; }
+  .stage canvas { position: absolute; left: 0; top: 0; display: block; }
+  .overlay {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: rgba(5,4,13,0.5); pointer-events: none;
+  }
+  .card {
+    pointer-events: auto; text-align: center; max-width: 300px; margin: 12px; padding: 22px 20px;
+    border: 1px solid rgba(79,232,255,0.45); border-radius: 18px;
+    background: rgba(10,14,32,0.92); box-shadow: 0 0 34px rgba(79,232,255,0.22);
+  }
+  .card h1, .card h2 {
+    margin: 0 0 10px; font-size: 30px; letter-spacing: 2px;
+    background: linear-gradient(90deg, #4fe8ff, #ff5fd2, #ffb347);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .card p { margin: 8px 0; font-size: 15px; line-height: 1.4; color: #d6dcf5; }
+  .card .dim { font-size: 13px; color: #8a94c0; }
+  .card .big { font-size: 20px; font-weight: 800; color: #fff; }
+  .card .newbest { color: #9dff7a; font-weight: 800; letter-spacing: 1px; }
+  .start {
+    margin-top: 14px; min-height: 48px; min-width: 180px; padding: 12px 28px;
+    border: none; border-radius: 999px; cursor: pointer;
+    font-size: 18px; font-weight: 800; letter-spacing: 1px; color: #05040d;
+    background: linear-gradient(90deg, #4fe8ff, #ff5fd2); box-shadow: 0 0 22px rgba(255,95,210,0.45);
+  }
+  .valves { flex: none; height: 124px; display: flex; gap: 10px; padding: 10px; }
+  .valve {
+    flex: 1; min-height: 44px; border-radius: 18px; border: 2px solid; cursor: pointer;
+    background: rgba(10,14,32,0.85); font-size: 18px; font-weight: 800; letter-spacing: 1px;
+    touch-action: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    transition: box-shadow 0.05s;
+  }
+  .valve small { font-size: 11px; font-weight: 600; letter-spacing: 0; opacity: 0.7; margin-top: 4px; }
+  .valve.left { border-color: #4fe8ff; color: #4fe8ff; }
+  .valve.right { border-color: #ff5fd2; color: #ff5fd2; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+window.__game = { phase: 'menu', score: 0 };
+
+const { useEffect, useRef, useState } = React;
+
+const DAY = '2026-12-26';
+const BEST_KEY = `arcade.${DAY}.best`;
+const MAX = 100, LO = 35, HI = 65, WARN = 80;
+const VENT = 24;      // pressure removed from the vented tank
+const BACK = 6;       // steam that condenses into the other tank
+const SURGE = 22;     // pressure added by a telegraphed surge
+const C_L = '#4fe8ff', C_R = '#ff5fd2', C_AMBER = '#ffb347', C_RED = '#ff3b5c', C_GREEN = '#9dff7a';
+
+function freshState() {
+  return {
+    phase: 'menu', t: 0, L: 30, R: 30,
+    surge: null, nextSurge: 4.0, lastSide: null,
+    streak: 0, mult: 1, score: 0,
+    particles: [], popups: [], shake: 0, pipe: 0, ventL: 0, ventR: 0,
+    geo: null, ctx: null, master: null,
+  };
+}
+
+/* ---------- audio (created on first user gesture) ---------- */
+function ensureAudio(s) {
+  if (s.ctx) { if (s.ctx.state === 'suspended') s.ctx.resume(); return; }
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  s.ctx = new Ctx();
+  s.master = s.ctx.createGain();
+  s.master.gain.value = 0.22;
+  s.master.connect(s.ctx.destination);
+}
+function tone(s, f, dur, type, vol, to, delay) {
+  if (!s.ctx) return;
+  const c = s.ctx, t0 = c.currentTime + (delay || 0);
+  const o = c.createOscillator(), g = c.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t0);
+  if (to) o.frequency.exponentialRampToValueAtTime(to, t0 + dur);
+  g.gain.setValueAtTime(vol, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+  o.connect(g); g.connect(s.master);
+  o.start(t0); o.stop(t0 + dur + 0.03);
+}
+function hiss(s, dur, vol) {
+  if (!s.ctx) return;
+  const c = s.ctx, len = Math.floor(c.sampleRate * dur);
+  const buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+  const src = c.createBufferSource(); src.buffer = buf;
+  const bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3200; bp.Q.value = 0.9;
+  const g = c.createGain(); g.gain.value = vol;
+  src.connect(bp); bp.connect(g); g.connect(s.master); src.start();
+}
+
+/* ---------- effects ---------- */
+function burstAt(s, x, y, n, colors, speed, life, gravity) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.7);
+    s.particles.push({
+      x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - speed * 0.3,
+      life, max: life, g: gravity, r: 2 + Math.random() * 3,
+      c: colors[i % colors.length],
+    });
+  }
+  if (s.particles.length > 280) s.particles.splice(0, s.particles.length - 280);
+}
+function popup(s, x, y, text, c) {
+  s.popups.push({ x, y, text, c, life: 1.1, max: 1.1 });
+}
+
+/* ---------- simulation ---------- */
+function vent(s, side) {
+  const g = s.geo;
+  if (side === 'L') {
+    s.L = Math.max(0, s.L - VENT); s.R += BACK; s.ventL = 1;
+    if (g) burstAt(s, g.xL + g.w / 2, g.top, 12, ['#e8fbff', '#9ff4ff'], 70, 0.9, -40);
+  } else {
+    s.R = Math.max(0, s.R - VENT); s.L += BACK; s.ventR = 1;
+    if (g) burstAt(s, g.xR + g.w / 2, g.top, 12, ['#ffe6f8', '#ffa8ea'], 70, 0.9, -40);
+  }
+  s.pipe = 1;
+  hiss(s, 0.22, 0.22);
+  tone(s, 260, 0.12, 'triangle', 0.12, 140);
+}
+
+function explode(s) {
+  const g = s.geo;
+  s.shake = 16;
+  if (g) {
+    burstAt(s, g.xL + g.w / 2, (g.top + g.bot) / 2, 60, ['#ff3b5c', '#ffb347', '#ffffff'], 320, 1.3, 260);
+    burstAt(s, g.xR + g.w / 2, (g.top + g.bot) / 2, 60, ['#ff3b5c', '#ffb347', '#ffffff'], 320, 1.3, 260);
+  }
+  hiss(s, 0.6, 0.35);
+  tone(s, 320, 0.7, 'sawtooth', 0.18, 50);
+}
+
+function simulate(s, dt, onOver) {
+  s.t += dt;
+  // pressure rises in both tanks, a little faster every second
+  const grow = 3 + 0.07 * s.t;
+  s.L += grow * dt;
+  s.R += grow * dt;
+
+  // surges: telegraphed 1.6s ahead, then they land on one tank
+  if (!s.surge && s.t >= s.nextSurge) {
+    let side = Math.random() < 0.5 ? 'L' : 'R';
+    if (s.lastSide && Math.random() < 0.6) side = s.lastSide === 'L' ? 'R' : 'L';
+    s.lastSide = side;
+    s.surge = { side, at: s.t + 1.6 };
+    s.nextSurge = s.surge.at + Math.max(2.8, 5.5 - 0.03 * s.t);
+    tone(s, 880, 0.08, 'square', 0.06, null, 0);
+  }
+  if (s.surge && s.t >= s.surge.at) {
+    const side = s.surge.side;
+    if (side === 'L') s.L += SURGE; else s.R += SURGE;
+    const after = side === 'L' ? s.L : s.R;
+    const g = s.geo;
+    if (g) {
+      const x = side === 'L' ? g.xL + g.w / 2 : g.xR + g.w / 2;
+      burstAt(s, x, g.top + 10, 18, [C_AMBER, '#fff1c4'], 160, 0.7, 200);
+      popup(s, x, g.top + 40, after < WARN ? '+40 SAFE' : 'SURGE', after < WARN ? C_GREEN : C_AMBER);
+    }
+    if (after < WARN) s.score += 40;
+    s.shake = Math.max(s.shake, 6);
+    tone(s, 140, 0.25, 'sine', 0.35, 70);
+    s.surge = null;
+  }
+
+  // balance: both tanks inside the green band builds a multiplier
+  const balanced = s.L >= LO && s.L <= HI && s.R >= LO && s.R <= HI;
+  s.streak = balanced ? s.streak + dt : 0;
+  const mult = balanced ? Math.min(5, 1 + Math.floor(s.streak / 2)) : 1;
+  if (mult !== s.mult && mult > s.mult) tone(s, 520 + mult * 90, 0.12, 'triangle', 0.1, null, 0);
+  s.mult = mult;
+  s.score += dt * 10 * s.mult;
+
+  if (s.L >= MAX || s.R >= MAX) {
+    s.L = Math.min(MAX, s.L); s.R = Math.min(MAX, s.R);
+    s.phase = 'over';
+    explode(s);
+    onOver();
+  }
+}
+
+function animate(s, dt) {
+  for (const p of s.particles) {
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += p.g * dt; p.life -= dt;
+  }
+  s.particles = s.particles.filter(p => p.life > 0);
+  for (const p of s.popups) { p.y -= 40 * dt; p.life -= dt; }
+  s.popups = s.popups.filter(p => p.life > 0);
+  s.shake = Math.max(0, s.shake - dt * 30);
+  s.pipe = Math.max(0, s.pipe - dt * 3);
+  s.ventL = Math.max(0, s.ventL - dt * 4);
+  s.ventR = Math.max(0, s.ventR - dt * 4);
+}
+
+/* ---------- drawing ---------- */
+function rrPath(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y); g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y); g.closePath();
+}
+
+function drawTank(g, s, x, side, now) {
+  const { w, top, bot } = s.geo;
+  const h = bot - top;
+  const val = side === 'L' ? s.L : s.R;
+  const color = side === 'L' ? C_L : C_R;
+  const yOf = v => bot - (v / MAX) * h;
+  const danger = val >= WARN;
+  const surgeHere = !!s.surge && s.surge.side === side;
+
+  g.save();
+  rrPath(g, x, top, w, h, 14);
+  g.fillStyle = 'rgba(8,12,30,0.92)'; g.fill();
+  g.clip();
+  // green band and red danger zone
+  g.fillStyle = 'rgba(157,255,122,0.10)';
+  g.fillRect(x, yOf(HI), w, yOf(LO) - yOf(HI));
+  g.fillStyle = `rgba(255,59,92,${danger ? 0.2 + 0.12 * Math.sin(now * 10) : 0.07})`;
+  g.fillRect(x, top, w, yOf(WARN) - top);
+  // liquid with a wobbling surface
+  const fy = yOf(val);
+  const grad = g.createLinearGradient(0, fy, 0, bot);
+  grad.addColorStop(0, color);
+  grad.addColorStop(1, '#2a1670');
+  g.fillStyle = grad;
+  g.beginPath(); g.moveTo(x, bot);
+  const ph = side === 'R' ? 1.7 : 0;
+  for (let i = 0; i <= w; i += 4) g.lineTo(x + i, fy + Math.sin(now * 5 + i * 0.09 + ph) * 3);
+  g.lineTo(x + w, bot); g.closePath(); g.fill();
+  g.restore();
+
+  // band lines
+  g.setLineDash([4, 5]); g.strokeStyle = 'rgba(157,255,122,0.5)'; g.lineWidth = 1;
+  for (const v of [LO, HI]) { g.beginPath(); g.moveTo(x, yOf(v)); g.lineTo(x + w, yOf(v)); g.stroke(); }
+  g.setLineDash([]);
+
+  // outline; warning colours beat the normal edge
+  let edge = color, glow = 12;
+  if (danger) { edge = C_RED; glow = 14 + 10 * Math.abs(Math.sin(now * 10)); }
+  if (surgeHere) { edge = C_AMBER; glow = 14 + 8 * Math.abs(Math.sin(now * 14)); }
+  g.shadowColor = edge; g.shadowBlur = glow; g.strokeStyle = edge; g.lineWidth = 3;
+  rrPath(g, x, top, w, h, 14); g.stroke(); g.shadowBlur = 0;
+
+  // readouts
+  g.textAlign = 'center';
+  g.fillStyle = color; g.font = '700 13px Segoe UI, Arial, sans-serif';
+  g.fillText(side === 'L' ? 'LEFT' : 'RIGHT', x + w / 2, bot + 20);
+  g.fillStyle = '#ffffff'; g.font = '800 26px Segoe UI, Arial, sans-serif';
+  g.fillText(String(Math.round(val)), x + w / 2, (top + bot) / 2 + 9);
+  g.fillStyle = 'rgba(255,255,255,0.45)'; g.font = '600 11px Segoe UI, Arial, sans-serif';
+  g.fillText('MAX 100', x + w / 2, top - 8);
+
+  if (surgeHere) {
+    const left = Math.max(0, s.surge.at - s.t);
+    g.fillStyle = C_AMBER; g.font = '800 14px Segoe UI, Arial, sans-serif';
+    g.fillText(`SURGE +${SURGE}`, x + w / 2, top - 50);
+    g.font = '700 12px Segoe UI, Arial, sans-serif';
+    g.fillText(`in ${left.toFixed(1)}s`, x + w / 2, top - 34);
+  }
+  g.textAlign = 'left';
+}
+
+function drawScene(g, s, W, H, now) {
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0c1230'); bg.addColorStop(1, '#05040d');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+
+  g.save();
+  if (s.shake > 0) g.translate((Math.random() - 0.5) * s.shake, (Math.random() - 0.5) * s.shake);
+
+  const gw = Math.min(120, W * 0.3), gap = Math.max(30, W * 0.16);
+  const cx = W / 2;
+  s.geo = { xL: cx - gap / 2 - gw, xR: cx + gap / 2, w: gw, top: 62, bot: H - 36 };
+  const { xL, xR, w, top, bot } = s.geo;
+
+  // connecting pipe: steam flows across when a valve is pressed
+  const midY = (top + bot) / 2;
+  g.lineCap = 'round';
+  g.strokeStyle = `rgba(255,255,255,${0.12 + 0.5 * s.pipe})`;
+  g.lineWidth = 6 + 4 * s.pipe;
+  g.beginPath(); g.moveTo(xL + w, midY); g.lineTo(xR, midY); g.stroke();
+
+  drawTank(g, s, xL, 'L', now);
+  drawTank(g, s, xR, 'R', now);
+
+  g.globalCompositeOperation = 'lighter';
+  for (const p of s.particles) {
+    g.globalAlpha = Math.max(0, p.life / p.max);
+    g.fillStyle = p.c;
+    g.beginPath(); g.arc(p.x, p.y, p.r, 0, Math.PI * 2); g.fill();
+  }
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+
+  g.textAlign = 'center'; g.font = '800 15px Segoe UI, Arial, sans-serif';
+  for (const p of s.popups) {
+    g.globalAlpha = Math.max(0, p.life / p.max);
+    g.fillStyle = p.c; g.fillText(p.text, p.x, p.y);
+  }
+  g.globalAlpha = 1; g.textAlign = 'left';
+  g.restore();
+}
+
+/* ---------- app ---------- */
+function App() {
+  const S = useRef(null);
+  if (S.current === null) S.current = freshState();
+  const canvasRef = useRef(null), stageRef = useRef(null);
+  const scoreEl = useRef(null), multEl = useRef(null), bestEl = useRef(null);
+  const valveL = useRef(null), valveR = useRef(null);
+  const bestRef = useRef(Number(localStorage.getItem(BEST_KEY)) || 0);
+  const [phase, setPhase] = useState('menu');
+  const [result, setResult] = useState({ score: 0, best: 0, isNew: false });
+
+  const onOver = () => {
+    const s = S.current;
+    const score = Math.floor(s.score);
+    const isNew = score > bestRef.current;
+    bestRef.current = Math.max(bestRef.current, score);
+    try { localStorage.setItem(BEST_KEY, String(bestRef.current)); } catch (e) { /* storage blocked */ }
+    setResult({ score, best: bestRef.current, isNew });
+    setPhase('over');
+  };
+
+  const start = () => {
+    const s = S.current;
+    ensureAudio(s);
+    const keep = { ctx: s.ctx, master: s.master };
+    Object.assign(s, freshState(), keep, { phase: 'playing' });
+    setPhase('playing');
+    tone(s, 392, 0.1, 'triangle', 0.15, 587);
+  };
+
+  const press = side => {
+    const s = S.current;
+    if (s.phase !== 'playing') return;
+    ensureAudio(s);
+    vent(s, side);
+  };
+
+  // keyboard: A / Left vents left, D / Right vents right
+  useEffect(() => {
+    const onKey = e => {
+      if (e.repeat) return;
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') { e.preventDefault(); press('L'); }
+      else if (e.code === 'KeyD' || e.code === 'ArrowRight') { e.preventDefault(); press('R'); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // render loop: simulation and drawing in rAF; no React state per frame
+  useEffect(() => {
+    const canvas = canvasRef.current, stage = stageRef.current;
+    const g = canvas.getContext('2d');
+    let W = 0, H = 0, dpr = 1;
+    const resize = () => {
+      const r = stage.getBoundingClientRect();
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      W = r.width; H = r.height;
+      canvas.width = Math.max(1, Math.round(W * dpr));
+      canvas.height = Math.max(1, Math.round(H * dpr));
+      canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    ro.observe(stage);
+
+    let raf, last = performance.now();
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      const s = S.current;
+      if (s.phase === 'playing') simulate(s, dt, onOver);
+      animate(s, dt);
+      if (W > 0) {
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawScene(g, s, W, H, now / 1000);
+      }
+      if (valveL.current) valveL.current.style.boxShadow = s.ventL > 0 ? `0 0 ${10 + 26 * s.ventL}px ${C_L}` : 'none';
+      if (valveR.current) valveR.current.style.boxShadow = s.ventR > 0 ? `0 0 ${10 + 26 * s.ventR}px ${C_R}` : 'none';
+      const sc = Math.floor(s.score);
+      if (scoreEl.current) scoreEl.current.textContent = String(sc);
+      if (multEl.current) multEl.current.textContent = `x${s.mult}`;
+      if (bestEl.current) bestEl.current.textContent = String(Math.max(bestRef.current, sc));
+      window.__game = {
+        phase: s.phase,
+        score: sc,
+        left: Math.round(s.L * 10) / 10,
+        right: Math.round(s.R * 10) / 10,
+        balanced: s.L >= LO && s.L <= HI && s.R >= LO && s.R <= HI,
+        mult: s.mult,
+        surge: s.surge ? { side: s.surge.side, inSec: Math.round((s.surge.at - s.t) * 10) / 10 } : null,
+        time: Math.round(s.t * 10) / 10,
+      };
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
+  }, []);
+
+  const playing = phase === 'playing';
+  return (
+    <div className="app">
+      <header className="hud">
+        <div className="stat"><span className="lbl">SCORE</span><span className="val" data-testid="score" ref={scoreEl}>0</span></div>
+        <div className="stat"><span className="lbl">BALANCE</span><span className="mult" data-testid="mult" ref={multEl}>x1</span></div>
+        <div className="stat"><span className="lbl">BEST</span><span className="val" data-testid="best" ref={bestEl}>{bestRef.current}</span></div>
+      </header>
+      <div className="stage" ref={stageRef}>
+        <canvas ref={canvasRef} />
+        {!playing && (
+          <div className="overlay">
+            <div className="card">
+              {phase === 'menu' ? (
+                <>
+                  <h1>STEAM TWINS</h1>
+                  <p>Keep both tanks in the green band. Tap a valve to vent that side; the steam floods the other.</p>
+                  <p className="dim">Amber surges hit one tank 1.6s after the warning. Hold balance for a multiplier.</p>
+                </>
+              ) : (
+                <>
+                  <h2>BURST!</h2>
+                  <p className="big">Score {result.score}</p>
+                  <p>Best {result.best}</p>
+                  {result.isNew && <p className="newbest">NEW BEST</p>}
+                  <p className="dim">A tank hit 100. Keep both below 80.</p>
+                </>
+              )}
+              <button className="start" data-testid="start-btn" onClick={start}>
+                {phase === 'menu' ? 'START' : 'RUN AGAIN'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="valves">
+        <button className="valve left" data-testid="valve-left" ref={valveL}
+          onPointerDown={() => press('L')}>
+          VENT LEFT<small>steam to right</small>
+        </button>
+        <button className="valve right" data-testid="valve-right" ref={valveR}
+          onPointerDown={() => press('R')}>
+          VENT RIGHT<small>steam to left</small>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
