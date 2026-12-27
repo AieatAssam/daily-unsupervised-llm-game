@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Ion Shadow</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@8.1.9/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #03040a; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { width: 100%; height: 100%; }
+  .app {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    position: relative; overflow: hidden;
+    background: radial-gradient(circle at 50% 8%, #0e1a33 0%, #070a18 55%, #020307 100%);
+  }
+  .bg-grad {
+    position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(120deg, rgba(79,255,214,0.06), rgba(255,108,196,0.07), rgba(79,168,255,0.07));
+    background-size: 400% 400%;
+    animation: drift 18s ease-in-out infinite;
+  }
+  @keyframes drift {
+    0% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+  }
+  .hud {
+    position: relative; z-index: 5;
+    width: 100%; max-width: 420px;
+    display: flex; justify-content: space-around; gap: 4px;
+    padding: 6px 8px 0;
+  }
+  .hud-item {
+    flex: 1; text-align: center; color: #e4ecff;
+    font-size: 10px; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85;
+  }
+  .hud-value { font-size: 18px; font-weight: 700; display: block; margin-top: 2px; }
+  .score-val { color: #4fffd6; text-shadow: 0 0 10px #4fffd6; }
+  .best-val { color: #4fa8ff; text-shadow: 0 0 10px #4fa8ff; }
+  .combo-val { color: #ff6cc4; text-shadow: 0 0 10px #ff6cc4; }
+  .lives-val { color: #ff5e7e; text-shadow: 0 0 10px #ff5e7e; letter-spacing: 2px; }
+  .stage {
+    position: relative; z-index: 2;
+    display: flex; align-items: center; justify-content: center;
+    padding: 6px 0;
+  }
+  .field {
+    display: block;
+    width: min(92vw, 420px, calc((100dvh - 190px) * 0.6429));
+    height: auto; aspect-ratio: 360 / 560;
+    border-radius: 14px;
+    border: 1px solid rgba(120, 200, 255, 0.25);
+    box-shadow: 0 0 24px rgba(79, 168, 255, 0.15), inset 0 0 30px rgba(0, 0, 0, 0.6);
+    cursor: crosshair; touch-action: none;
+  }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 20px; text-align: center;
+    background: rgba(3, 4, 12, 0.72); border-radius: 14px;
+  }
+  .overlay h1 {
+    margin: 0; font-size: 34px; letter-spacing: 3px; color: #4fffd6;
+    text-shadow: 0 0 14px #4fffd6, 0 0 30px rgba(79,255,214,0.4);
+  }
+  .overlay h2 {
+    margin: 0; font-size: 26px; letter-spacing: 2px; color: #ff6cc4;
+    text-shadow: 0 0 14px #ff6cc4;
+  }
+  .overlay p { margin: 0; color: #d6e2ff; font-size: 15px; line-height: 1.45; max-width: 300px; }
+  .stat { color: #e4ecff; font-size: 16px; letter-spacing: 1px; }
+  .stat b { color: #ffd84f; text-shadow: 0 0 8px #ffd84f; font-size: 20px; }
+  button {
+    min-width: 180px; min-height: 52px; padding: 0 28px;
+    border-radius: 999px; border: 0; cursor: pointer;
+    font-size: 17px; font-weight: 700; letter-spacing: 1px; color: #04101a;
+    background: linear-gradient(90deg, #4fffd6, #4fa8ff, #ff6cc4);
+    background-size: 200% 100%;
+    box-shadow: 0 0 18px rgba(79,255,214,0.5);
+    touch-action: manipulation;
+  }
+  button:active { transform: scale(0.97); }
+  .hint {
+    position: relative; z-index: 5;
+    min-height: 34px; padding: 0 12px;
+    color: #9fb4da; font-size: 12px; text-align: center; line-height: 1.4;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useEffect, useRef, useState } = React;
+
+// ---------- constants ----------
+const DAY = '2026-12-27';
+const BEST_KEY = `arcade.${DAY}.best`;
+const W = 360, H = 560;          // logical field
+const R = 11;                    // ion radius (odd and decoys identical in size)
+const BASE_HUE = 198;            // decoy shade (cyan-blue)
+const CHARGE_TIME = 0.55;        // seconds of steady lens-on-ion to lock a tag
+const LENS = 22;                 // lens radius around pointer
+const TAG_WINDOW = 2.0;          // tag within this many seconds of spawn = FAST (x2)
+const TAU = Math.PI * 2;
+
+// Difficulty curves (t = seconds of play)
+const swarmSpeed = t => 34 + Math.min(71, t * 0.45);      // 34 -> 105 px/s
+const decoyCount = t => Math.min(14, 6 + Math.floor(t / 10));
+const oddHueGap = t => Math.max(8, 45 - t * 0.4);          // shade difference: 45deg -> 8deg
+const timeoutFor = t => Math.max(4.5, 7 - t / 40);         // seconds to tag before a life is lost
+
+const readBest = () => Number(localStorage.getItem(BEST_KEY)) || 0;
+const rand = (a, b) => a + Math.random() * (b - a);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+const spriteCache = new Map();
+function glowSprite(hue, dpr) {
+  const key = Math.round(hue);
+  if (spriteCache.has(key)) return spriteCache.get(key);
+  const size = Math.ceil(64 * dpr);
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grd.addColorStop(0, `hsla(${key},100%,92%,1)`);
+  grd.addColorStop(0.2, `hsla(${key},100%,66%,0.95)`);
+  grd.addColorStop(0.5, `hsla(${key},100%,56%,0.3)`);
+  grd.addColorStop(1, `hsla(${key},100%,50%,0)`);
+  g.fillStyle = grd;
+  g.fillRect(0, 0, size, size);
+  spriteCache.set(key, c);
+  return c;
+}
+
+function makeBackground(dpr) {
+  const c = document.createElement('canvas');
+  c.width = Math.round(W * dpr); c.height = Math.round(H * dpr);
+  const g = c.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const grd = g.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0, '#0b1230');
+  grd.addColorStop(1, '#030409');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, W, H);
+  g.strokeStyle = 'rgba(120,200,255,0.07)';
+  g.lineWidth = 1;
+  for (let x = 0; x <= W; x += 36) { g.beginPath(); g.moveTo(x + 0.5, 0); g.lineTo(x + 0.5, H); g.stroke(); }
+  for (let y = 0; y <= H; y += 36) { g.beginPath(); g.moveTo(0, y + 0.5); g.lineTo(W, y + 0.5); g.stroke(); }
+  return c;
+}
+
+function App() {
+  const canvasRef = useRef(null);
+  const ctl = useRef({});
+  const [ui, setUi] = useState({ phase: 'menu', score: 0, combo: 0, lives: 3, best: readBest() });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    const bg = makeBackground(dpr);
+
+    // ---------- audio (created on first user input) ----------
+    let audio = null;
+    const ensureAudio = () => {
+      if (!audio) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audio = new AC();
+      }
+      if (audio && audio.state === 'suspended') audio.resume();
+    };
+    const tone = (freq, dur, type, vol, slide) => {
+      if (!audio) return;
+      const now = audio.currentTime;
+      const o = audio.createOscillator();
+      const g = audio.createGain();
+      o.type = type;
+      o.frequency.setValueAtTime(freq, now);
+      if (slide) o.frequency.exponentialRampToValueAtTime(freq * slide, now + dur);
+      g.gain.setValueAtTime(vol, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      o.connect(g).connect(audio.destination);
+      o.start(now);
+      o.stop(now + dur + 0.02);
+    };
+
+    // ---------- state ----------
+    const P = { x: W / 2, y: H / 2, down: false, inside: false, type: 'mouse' };
+    const G = {
+      phase: 'menu', t: 0, lives: 3, score: 0, combo: 0, best: readBest(),
+      odd: null, decoys: [], charge: 0,
+      parts: [], pops: [], shake: 0, flash: 0, flashHue: 350,
+    };
+
+    const sync = () => setUi({ phase: G.phase, score: G.score, combo: G.combo, lives: G.lives, best: G.best });
+
+    const makeIon = (hue, born) => {
+      const ang = rand(0, TAU);
+      return {
+        x: rand(R + 16, W - R - 16), y: rand(R + 60, H - R - 60),
+        ang, hue, r: R, born, fade: 0, touched: false, deadline: Infinity,
+      };
+    };
+    const spawnOdd = () => {
+      const o = makeIon(BASE_HUE - oddHueGap(G.t), G.t);
+      o.deadline = G.t + timeoutFor(G.t);
+      G.odd = o;
+    };
+    const fillDecoys = () => {
+      const want = decoyCount(G.t);
+      while (G.decoys.length < want) G.decoys.push(makeIon(BASE_HUE, G.t));
+    };
+    const moveIon = (o, dt) => {
+      o.ang += rand(-1, 1) * 2.4 * dt;
+      const sp = swarmSpeed(G.t);
+      const vx = Math.cos(o.ang) * sp, vy = Math.sin(o.ang) * sp;
+      o.x += vx * dt; o.y += vy * dt;
+      if (o.x < o.r) { o.x = o.r; o.ang = Math.PI - o.ang; }
+      if (o.x > W - o.r) { o.x = W - o.r; o.ang = Math.PI - o.ang; }
+      if (o.y < o.r + 40) { o.y = o.r + 40; o.ang = -o.ang; }
+      if (o.y > H - o.r - 20) { o.y = H - o.r - 20; o.ang = -o.ang; }
+      o.fade = Math.min(1, o.fade + dt * 3);
+    };
+
+    const burst = (x, y, hue, n, speed) => {
+      for (let i = 0; i < n && G.parts.length < 260; i++) {
+        const a = rand(0, TAU), s = rand(speed * 0.3, speed);
+        G.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0, max: rand(0.35, 0.8), hue: hue + rand(-12, 12), size: rand(1.5, 3.5) });
+      }
+    };
+    const pop = (x, y, text, sub, hue) => G.pops.push({ x, y, text, sub, hue, life: 0 });
+
+    const endGame = () => {
+      G.phase = 'over';
+      G.charge = 0;
+      localStorage.setItem(BEST_KEY, String(Math.max(readBest(), G.score)));
+      G.best = readBest();
+      tone(120, 0.6, 'sawtooth', 0.12, 0.3);
+      sync();
+    };
+
+    const loseLife = () => {
+      const o = G.odd;
+      G.lives -= 1;
+      G.combo = 0;
+      G.charge = 0;
+      burst(o.x, o.y, 350, 18, 140);
+      pop(o.x, o.y - 16, 'MISSED', '-1 life', 350);
+      G.shake = 8; G.flash = 0.45; G.flashHue = 350;
+      tone(180, 0.4, 'square', 0.1, 0.4);
+      if (G.lives <= 0) { endGame(); return; }
+      spawnOdd();
+      sync();
+    };
+
+    const tag = () => {
+      const o = G.odd;
+      const fast = G.t - o.born < TAG_WINDOW;
+      G.combo += 1;
+      const mult = Math.min(G.combo, 8);
+      const pts = 10 * mult * (fast ? 2 : 1);
+      G.score += pts;
+      burst(o.x, o.y, o.hue, 26, 190);
+      pop(o.x, o.y - 16, `+${pts}`, fast ? `FAST x${mult}` : `x${mult}`, o.hue);
+      G.shake = Math.max(G.shake, 2.5);
+      G.flash = Math.max(G.flash, 0.12); G.flashHue = o.hue;
+      G.charge = 0;
+      tone(600 + mult * 70, 0.2, 'triangle', 0.16, 1.8);
+      spawnOdd();
+      sync();
+    };
+
+    const clash = d => {
+      G.combo = 0;
+      G.charge = 0;
+      burst(P.x, P.y, BASE_HUE, 14, 120);
+      pop(P.x, P.y - 14, 'CROSSED', 'combo reset', BASE_HUE);
+      G.shake = Math.max(G.shake, 4);
+      G.flash = Math.max(G.flash, 0.25); G.flashHue = 350;
+      tone(150, 0.22, 'sawtooth', 0.1, 0.5);
+      sync();
+    };
+
+    const update = dt => {
+      const playing = G.phase === 'playing';
+      if (playing) {
+        G.t += dt;
+        fillDecoys();
+      }
+      moveIon(G.odd, dt);
+      G.decoys.forEach(d => moveIon(d, dt));
+
+      if (playing) {
+        if (P.inside) {
+          const onOdd = dist(P, G.odd) < G.odd.r + LENS;
+          G.charge = onOdd ? Math.min(1, G.charge + dt / CHARGE_TIME) : Math.max(0, G.charge - dt * 1.5);
+          for (const d of G.decoys) {
+            const dd = dist(P, d);
+            if (dd < d.r + 7) {
+              if (!d.touched) { d.touched = true; clash(d); }
+            } else if (dd > d.r + 14) d.touched = false;
+          }
+        } else {
+          G.charge = Math.max(0, G.charge - dt * 2);
+          G.decoys.forEach(d => { d.touched = false; });
+        }
+        if (G.charge >= 1 && G.phase === 'playing') tag();
+        if (G.phase === 'playing' && G.t >= G.odd.deadline) loseLife();
+      }
+
+      for (const p of G.parts) {
+        p.life += dt;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        p.vx *= 0.96; p.vy *= 0.96;
+      }
+      G.parts = G.parts.filter(p => p.life < p.max);
+      for (const p of G.pops) p.life += dt;
+      G.pops = G.pops.filter(p => p.life < 0.9);
+      G.shake = Math.max(0, G.shake - dt * 22);
+      G.flash = Math.max(0, G.flash - dt * 1.6);
+    };
+
+    const drawIon = (o, span, extra) => {
+      const s = glowSprite(o.hue, dpr);
+      const k = span * o.fade;
+      ctx.globalAlpha = 0.55 + 0.45 * o.fade;
+      ctx.drawImage(s, o.x - k / 2, o.y - k / 2, k, k);
+      ctx.globalAlpha = o.fade;
+      ctx.fillStyle = '#f4fbff';
+      ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 0.32, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    };
+
+    const draw = () => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.save();
+      if (G.shake > 0) ctx.translate(rand(-G.shake, G.shake) * 0.5, rand(-G.shake, G.shake) * 0.5);
+      ctx.drawImage(bg, 0, 0, W, H);
+
+      ctx.globalCompositeOperation = 'lighter';
+      G.decoys.forEach(d => drawIon(d, d.r * 5.8));
+      drawIon(G.odd, G.odd.r * 5.8);
+      ctx.globalCompositeOperation = 'source-over';
+
+      const o = G.odd;
+      const playing = G.phase === 'playing';
+      if (playing) {
+        // timeout ring: shrinks as the tag deadline approaches; red when nearly out
+        const total = timeoutFor(G.t);
+        const left = Math.max(0, Math.min(1, (o.deadline - G.t) / total));
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = left < 0.3 ? '#ff5e7e' : '#ff6cc4';
+        ctx.shadowColor = ctx.strokeStyle; ctx.shadowBlur = 8;
+        ctx.beginPath(); ctx.arc(o.x, o.y, o.r + 8, -Math.PI / 2, -Math.PI / 2 + TAU * left); ctx.stroke();
+        // lock progress ring
+        if (G.charge > 0) {
+          ctx.strokeStyle = '#ffffff';
+          ctx.beginPath(); ctx.arc(o.x, o.y, o.r + 15, -Math.PI / 2, -Math.PI / 2 + TAU * G.charge); ctx.stroke();
+        }
+        ctx.shadowBlur = 0;
+        if (P.inside) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.3)'; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(P.x, P.y, LENS, 0, TAU); ctx.stroke();
+        }
+      }
+
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of G.parts) {
+        const a = 1 - p.life / p.max;
+        ctx.globalAlpha = a;
+        const s = glowSprite(p.hue, dpr);
+        const k = p.size * 6;
+        ctx.drawImage(s, p.x - k / 2, p.y - k / 2, k, k);
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 15px Segoe UI, Arial, sans-serif';
+      for (const p of G.pops) {
+        const a = 1 - p.life / 0.9;
+        const y = p.y - p.life * 30;
+        ctx.globalAlpha = a;
+        ctx.fillStyle = `hsl(${p.hue},100%,72%)`;
+        ctx.fillText(p.text, p.x, y);
+        ctx.font = 'bold 10px Segoe UI, Arial, sans-serif';
+        ctx.fillText(p.sub, p.x, y + 12);
+        ctx.font = 'bold 15px Segoe UI, Arial, sans-serif';
+      }
+      ctx.globalAlpha = 1;
+
+      if (G.flash > 0) {
+        ctx.fillStyle = `hsla(${G.flashHue},100%,60%,${G.flash * 0.35})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+      ctx.restore();
+    };
+
+    // ---------- publish live state for bots / tests ----------
+    const publish = () => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = rect.width / W, sy = rect.height / H;
+      const page = q => ({ x: rect.left + q.x * sx, y: rect.top + q.y * sy, r: q.r * sx, hue: q.hue });
+      const o = G.odd;
+      window.__game = {
+        phase: G.phase,
+        score: G.score,
+        best: G.best,
+        combo: G.combo,
+        lives: G.lives,
+        charge: Number(G.charge.toFixed(3)),
+        timeLeft: o ? Number(Math.max(0, o.deadline - G.t).toFixed(2)) : 0,
+        odd: o ? page(o) : null,
+        decoys: G.decoys.map(page),
+      };
+    };
+
+    // ---------- control ----------
+    ctl.current.start = () => {
+      ensureAudio();
+      Object.assign(G, { phase: 'playing', t: 0, lives: 3, score: 0, combo: 0, charge: 0, parts: [], pops: [], shake: 0, flash: 0 });
+      G.decoys = [];
+      fillDecoys();
+      spawnOdd();
+      tone(440, 0.15, 'triangle', 0.15, 1.6);
+      sync();
+    };
+
+    // pointer lens: hover with a mouse, press-and-drag with touch
+    const toField = e => {
+      const r = canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+    };
+    const setPos = e => { const p = toField(e); P.x = p.x; P.y = p.y; };
+    const onDown = e => {
+      ensureAudio();
+      P.type = e.pointerType; P.down = true; P.inside = true; setPos(e);
+      if (canvas.setPointerCapture) { try { canvas.setPointerCapture(e.pointerId); } catch (_) {} }
+    };
+    const onMove = e => {
+      P.type = e.pointerType; setPos(e);
+      if (e.pointerType === 'mouse') P.inside = true;
+    };
+    const onUp = e => {
+      P.down = false; setPos(e);
+      if (e.pointerType !== 'mouse') P.inside = false;
+    };
+    const onLeave = e => { if (e.pointerType === 'mouse') P.inside = false; };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+    canvas.addEventListener('pointerleave', onLeave);
+
+    // attract mode: the field is alive behind the menu
+    fillDecoys();
+    spawnOdd();
+
+    let last = performance.now();
+    let raf = 0;
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      update(dt);
+      draw();
+      publish();
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+    publish();
+
+    return () => {
+      cancelAnimationFrame(raf);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      canvas.removeEventListener('pointerleave', onLeave);
+    };
+  }, []);
+
+  const best = Math.max(ui.best, ui.score);
+  return (
+    <div className="app">
+      <div className="bg-grad" />
+      <div className="hud">
+        <div className="hud-item">Score<span className="hud-value score-val">{ui.score}</span></div>
+        <div className="hud-item">Best<span className="hud-value best-val">{best}</span></div>
+        <div className="hud-item">Combo<span className="hud-value combo-val">x{Math.min(ui.combo, 8)}</span></div>
+        <div className="hud-item">Lives<span className="hud-value lives-val">{ui.lives > 0 ? '♥'.repeat(ui.lives) : '—'}</span></div>
+      </div>
+      <div className="stage">
+        <canvas ref={canvasRef} className="field" />
+        {ui.phase === 'menu' && (
+          <div className="overlay">
+            <h1>ION SHADOW</h1>
+            <p>Hold your pointer on the one ion in a different shade until it locks. Brush any other ion and your combo breaks.</p>
+            <button data-testid="start-btn" onClick={() => ctl.current.start()}>Start</button>
+          </div>
+        )}
+        {ui.phase === 'over' && (
+          <div className="overlay">
+            <h2>RUN OVER</h2>
+            <div className="stat">Score <b>{ui.score}</b></div>
+            <div className="stat">Best <b>{best}</b></div>
+            <button data-testid="start-btn" onClick={() => ctl.current.start()}>Play again</button>
+          </div>
+        )}
+      </div>
+      <div className="hint">
+        {ui.phase === 'playing'
+          ? 'White ring fills = lock. Pink ring shrinking = time left before you lose a life.'
+          : 'Shades drift. Find the odd one and tag it fast for double points.'}
+      </div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+</script>
+</body>
+</html>
