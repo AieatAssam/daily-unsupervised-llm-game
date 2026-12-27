@@ -1,102 +1,51 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-15 Beam Dodge', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-15/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Should show BEAM DODGE title on start screen
-    expect(gameContent).toContain('BEAM DODGE');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click to start the game
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    // Canvas should be present
-    const hasCanvas = await page.locator('canvas').count();
-    expect(hasCanvas).toBeGreaterThan(0);
-
-    // Move the mouse to interact with the game
-    await page.mouse.move(200, 300);
-    await page.waitForTimeout(300);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    // Start the game first
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    // Rapid mouse movements (simulating frantic dodging)
-    for (let i = 0; i < 10; i++) {
-      await page.mouse.move(
-        100 + Math.random() * 300,
-        100 + Math.random() * 300
-      );
-      await page.waitForTimeout(50);
+// Head for the nearest crystal, but only along spots the beams will not sweep in the next half second.
+function choose({ player, beams, crystals }, width, height) {
+  const goal = [...crystals].sort((a, b) => Math.hypot(a.x - player.x, a.y - player.y) - Math.hypot(b.x - player.x, b.y - player.y))[0];
+  const spots = [player];
+  for (const step of [30, 70]) {
+    for (let k = 0; k < 16; k++) {
+      spots.push({ x: player.x + Math.cos((k / 16) * Math.PI * 2) * step, y: player.y + Math.sin((k / 16) * Math.PI * 2) * step });
     }
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Click to start the game (works on both desktop and mobile viewports)
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    // Move mouse to simulate player movement
-    await page.mouse.move(187, 333);
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start the game
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    // Move mouse around to collect crystals and generate score
-    const positions = [[200,200],[400,300],[300,400],[200,300],[500,200],[350,250]];
-    for (const [x, y] of positions) {
-      await page.mouse.move(x, y);
-      await page.waitForTimeout(300);
+  }
+  let best = null;
+  for (const p of spots) {
+    if (p.x < 12 || p.y < 12 || p.x > width - 12 || p.y > height - 12) continue;
+    let cost = goal ? Math.hypot(p.x - goal.x, p.y - goal.y) : 0;
+    for (const t of [0, 0.15, 0.3, 0.5]) {
+      for (const b of beams) {
+        const a = b.angle + b.speed * t;
+        const gap = Math.abs(-(p.x - b.x) * Math.sin(a) + (p.y - b.y) * Math.cos(a));
+        if (gap < 34) cost += (34 - gap) * 60;
+      }
     }
-    await page.waitForTimeout(1000);
+    if (!best || cost < best.cost) best = { ...p, cost };
+  }
+  return best;
+}
 
-    // Check localStorage for score key
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('beamDodge')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-03-15',
+  // Mouse on desktop; a held drag on a phone.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    if (mobile) {
+      await page.mouse.move(width / 2, height / 2);
+      await page.mouse.down();
+    }
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const s = await page.evaluate(() => {
+        const g = window.__game;
+        return { phase: g.phase, player: g.player, beams: g.beams, crystals: g.crystals };
+      });
+      if (s.phase !== 'playing') break;
+      const p = choose(s, width, height);
+      if (p) await page.mouse.move(p.x, p.y);
+      await page.waitForTimeout(30);
+    }
+    if (mobile) await page.mouse.up();
+  },
+  // Losing needs no input: the sweeping beams find an orb that stays put.
 });

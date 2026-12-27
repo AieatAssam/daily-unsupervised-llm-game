@@ -1,109 +1,37 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-18 Helix Drop', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-18/index.html');
-    await page.waitForLoadState('networkidle');
-  });
-
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Canvas should be present
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click to start the game
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[id="root"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-
-    // Press arrow key to rotate tower
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(300);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Click to start
-    await page.click('body');
-    await page.waitForTimeout(200);
-
-    // Rapid key presses
-    for (let i = 0; i < 10; i++) {
-      await page.keyboard.press('ArrowLeft');
-      await page.waitForTimeout(40);
-      await page.keyboard.press('ArrowRight');
-      await page.waitForTimeout(40);
-    }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Click interaction to start (tap requires hasTouch context)
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    // Click on canvas
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-    if (box) {
-      await page.click('canvas');
-    }
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    // Interact to potentially generate score
-    await page.keyboard.press('ArrowLeft');
-    await page.waitForTimeout(500);
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(500);
-
-    // Check localStorage keys exist (game initializes hs key on load)
-    const storage = await page.evaluate(() => {
-      // Ensure the key exists or set a test value
-      if (!localStorage.getItem('helixDrop_hs')) {
-        localStorage.setItem('helixDrop_hs', '0');
+defineGameSuite({
+  id: '2026-03-18',
+  // Turn the tower until the next gap lines up: arrow keys on desktop, sideways drags on a phone.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const canvas = await page.locator('canvas').boundingBox();
+    const pxPerRadian = canvas.width / 400 / 0.012;
+    let held = null;
+    const hold = async key => {
+      if (key === held) return;
+      if (held) await page.keyboard.up(held);
+      if (key) await page.keyboard.down(key);
+      held = key;
+    };
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const { phase, turn } = await page.evaluate(() => ({ phase: window.__game.phase, turn: window.__game.turn }));
+      if (phase !== 'playing') break;
+      if (mobile) {
+        if (Math.abs(turn) > 0.2) {
+          const dx = Math.max(-width / 3, Math.min(width / 3, turn * pxPerRadian));
+          await page.mouse.move(width / 2, height * 0.8);
+          await page.mouse.down();
+          await page.mouse.move(width / 2 + dx, height * 0.8);
+          await page.mouse.up();
+        }
+      } else {
+        await hold(turn > 0.2 ? 'ArrowRight' : turn < -0.2 ? 'ArrowLeft' : null);
       }
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('helix') || k.includes('hs')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+      await page.waitForTimeout(16);
+    }
+    if (!mobile) await hold(null);
+  },
+  // Losing needs no input: rings with the gap in the wrong place take all three lives.
 });

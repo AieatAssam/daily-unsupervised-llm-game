@@ -106,6 +106,7 @@
     const cvs = useRef(null);
     const G = useRef(null);
     const raf = useRef(null);
+    const startRef = useRef(null);
     const [ui, setUi] = useState({ phase: 'start', score: 0, lives: 3, combo: 0, hs: 0 });
 
     useEffect(() => {
@@ -117,6 +118,8 @@
         for (let i = 0; i < 9; i++) {
           discs.push(mkDisc(BALL_Y + 60 + i * DISC_SPACING, 0));
         }
+        // The first ring arrives with its gap already in place, to show what a pass looks like.
+        Object.assign(discs[0], { rot: PASS_ANGLE, speed: 0 });
         return {
           phase: 'start',
           ball: { worldY: 0, vy: 2.5, bouncing: false, bounceVy: 0 },
@@ -129,6 +132,7 @@
           floaters: [],
           keys: {},
           diff: 0,
+          rings: 0,
           inv: 0,
           bgHue: 200,
           audioCtx: G.current ? G.current.audioCtx : null,
@@ -158,8 +162,8 @@
         g.bgHue = (g.bgHue + 0.3) % 360;
         if (g.inv > 0) g.inv--;
 
-        // Player controls tower rotation
-        const rs = 0.023 + g.diff * 0.0015;
+        // Player controls tower rotation: fast enough to reach any gap before the next ring arrives
+        const rs = 0.1;
         if (g.keys['ArrowLeft'] || g.keys['a'] || g.keys['A']) g.tRot -= rs;
         if (g.keys['ArrowRight'] || g.keys['d'] || g.keys['D']) g.tRot += rs;
 
@@ -211,7 +215,10 @@
                 g.combo++;
                 const pts = 10 * g.combo;
                 g.score += pts;
-                g.diff = Math.floor(g.score / 80);
+                // Harder with every few rings; tying this to the score (which grows with the
+                // square of the combo) made the fall too fast to follow after about ten rings.
+                g.rings++;
+                g.diff = Math.min(10, Math.floor(g.rings / 4));
                 if (g.score > g.hs) {
                   g.hs = g.score;
                   localStorage.setItem('helixDrop_hs', g.score);
@@ -233,6 +240,7 @@
                 if (g.lives <= 0) {
                   g.phase = 'over';
                   playSound(g.audioCtx, 'over');
+                  localStorage.setItem('arcade.2026-03-18.best', String(g.hs));
                 }
                 setUi(u => ({ ...u, lives: g.lives, combo: 0, phase: g.phase }));
               }
@@ -392,19 +400,12 @@
             ctx.fillText('with the falling ball', CX, H / 2 + 3);
             ctx.fillStyle = '#aabbee';
             ctx.font = '15px Arial, sans-serif';
-            ctx.fillText('← → Arrow Keys  |  Swipe on mobile', CX, H / 2 + 35);
-            // Start prompt
-            ctx.save();
-            ctx.shadowBlur = 22; ctx.shadowColor = '#00ffff';
-            ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 21px Arial, sans-serif';
-            ctx.fillText('TAP OR CLICK TO START', CX, H / 2 + 90);
-            ctx.restore();
+            ctx.fillText('← → keys, or drag sideways', CX, H / 2 + 35);
             // Best score
             if (g.hs > 0) {
               ctx.fillStyle = '#ffcc44';
               ctx.font = '16px Arial, sans-serif';
-              ctx.fillText(`Best: ${g.hs}`, CX, H / 2 + 125);
+              ctx.fillText(`Best: ${g.hs}`, CX, H / 2 + 145);
             }
           } else {
             // Game Over
@@ -420,12 +421,6 @@
             ctx.fillStyle = '#ffcc44';
             ctx.font = '20px Arial, sans-serif';
             ctx.fillText(`Best: ${g.hs}`, CX, H / 2 + 14);
-            ctx.save();
-            ctx.shadowBlur = 22; ctx.shadowColor = '#ff4466';
-            ctx.fillStyle = '#ffffff';
-            ctx.font = 'bold 21px Arial, sans-serif';
-            ctx.fillText('TAP OR CLICK TO RETRY', CX, H / 2 + 75);
-            ctx.restore();
           }
         }
 
@@ -459,41 +454,49 @@
       };
       const onKU = (e) => { G.current.keys[e.key] = false; };
 
-      let touchStartX = null;
-      const onTS = (e) => {
-        touchStartX = e.touches[0].clientX;
-        if (G.current.phase === 'start' || G.current.phase === 'over') startGame();
+      // Drag with a finger or the mouse to turn the tower
+      let dragX = null;
+      const onDown = (e) => {
+        dragX = e.clientX;
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       };
-      const onTM = (e) => {
-        e.preventDefault();
-        if (touchStartX !== null) {
-          const rect = canvas.getBoundingClientRect();
-          const scale = W / rect.width;
-          G.current.tRot += (e.touches[0].clientX - touchStartX) * scale * 0.009;
-          touchStartX = e.touches[0].clientX;
-        }
+      const onDrag = (e) => {
+        if (dragX === null || G.current.phase !== 'play') return;
+        const scale = W / canvas.getBoundingClientRect().width;
+        G.current.tRot += (e.clientX - dragX) * scale * 0.012;
+        dragX = e.clientX;
       };
-      const onTE = () => { touchStartX = null; };
-      const onClick = () => {
-        if (G.current.phase === 'start' || G.current.phase === 'over') startGame();
-      };
+      const onUp = () => { dragX = null; };
 
       window.addEventListener('keydown', onKD);
       window.addEventListener('keyup', onKU);
-      canvas.addEventListener('touchstart', onTS, { passive: true });
-      canvas.addEventListener('touchmove', onTM, { passive: false });
-      canvas.addEventListener('touchend', onTE, { passive: true });
-      canvas.addEventListener('click', onClick);
+      canvas.addEventListener('pointerdown', onDown);
+      canvas.addEventListener('pointermove', onDrag);
+      canvas.addEventListener('pointerup', onUp);
+      canvas.addEventListener('pointercancel', onUp);
+      startRef.current = startGame;
 
+      // Read-only view for the play-test bot.
+      window.__game = {
+        get phase() { return { start: 'menu', over: 'over' }[G.current.phase] || 'playing'; },
+        get score() { return G.current.score; },
+        // radians the tower still has to turn for the next ring's gap to line up
+        get turn() {
+          const d = G.current.discs.find(x => !x.passed);
+          if (!d) return 0;
+          const off = PASS_ANGLE - (d.rot + G.current.tRot);
+          return Math.atan2(Math.sin(off), Math.cos(off));
+        },
+      };
       raf.current = requestAnimationFrame(loop);
 
       return () => {
         window.removeEventListener('keydown', onKD);
         window.removeEventListener('keyup', onKU);
-        canvas.removeEventListener('touchstart', onTS);
-        canvas.removeEventListener('touchmove', onTM);
-        canvas.removeEventListener('touchend', onTE);
-        canvas.removeEventListener('click', onClick);
+        canvas.removeEventListener('pointerdown', onDown);
+        canvas.removeEventListener('pointermove', onDrag);
+        canvas.removeEventListener('pointerup', onUp);
+        canvas.removeEventListener('pointercancel', onUp);
         cancelAnimationFrame(raf.current);
       };
     }, []);
@@ -519,6 +522,20 @@
           <span>Score <strong style={{ color: '#00ffff' }}>{ui.score}</strong></span>
           <span>Best <strong style={{ color: '#ffcc00' }}>{ui.hs}</strong></span>
         </div>
+        {ui.phase !== 'play' && (
+          <button
+            data-testid="start-btn"
+            onClick={() => startRef.current()}
+            style={{
+              position: 'fixed', left: '50%', top: 'calc(50% + 85px)', transform: 'translateX(-50%)',
+              minWidth: 180, minHeight: 48, borderRadius: 24, border: '2px solid #00ffff',
+              background: '#06202a', color: '#fff', font: 'bold 19px Arial', letterSpacing: 2,
+              boxShadow: '0 0 20px #00ffff88', cursor: 'pointer', zIndex: 5,
+            }}
+          >
+            {ui.phase === 'start' ? 'START' : 'RETRY'}
+          </button>
+        )}
         <canvas
           ref={cvs}
           width={W}

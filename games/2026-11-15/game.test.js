@@ -2,6 +2,11 @@ import { defineGameSuite } from '../../scripts/game-suite.js';
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
+// The game publishes phase/score before React and the frame loop have redrawn the
+// board; two frames later the nib, parcel chip and stops are all current.
+const settle = page => page.evaluate(() =>
+  new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
 // Reads only what a player can see: the nib, the parcel chip and the stop hit areas.
 const readBoard = page => page.evaluate(() => {
   const centre = el => {
@@ -25,6 +30,7 @@ defineGameSuite({
   play: async (page, { mobile }) => {
     const deadline = Date.now() + 12000;
     while (Date.now() < deadline) {
+      await settle(page);
       const b = await readBoard(page);
       if (b.phase !== 'playing' || b.score >= 40) break;
       const targets = b.stops

@@ -241,6 +241,14 @@
       useEffect(() => { scoreRef.current = score; }, [score]);
       useEffect(() => { phaseRef.current = phase; }, [phase]);
 
+      window.__game = { phase: phase === 'play' ? 'playing' : phase, score: phase === 'menu' ? 0 : score, grid };
+
+      useEffect(() => {
+        if (phase !== 'over') return;
+        const prev = +localStorage.getItem('arcade.2026-03-16.best') || 0;
+        localStorage.setItem('arcade.2026-03-16.best', String(Math.max(prev, best, scoreRef.current)));
+      }, [phase]);
+
       /* Canvas size */
       useEffect(() => {
         const sync = () => {
@@ -429,14 +437,16 @@
         return () => window.removeEventListener('keydown', onKey);
       }, [phase, handleMove]);
 
-      /* Touch swipe */
-      const onTouchStart = useCallback(e => {
-        touchRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      /* Swipe with a finger or drag with the mouse */
+      const onSwipeStart = useCallback(e => {
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+        touchRef.current = { x: e.clientX, y: e.clientY };
       }, []);
-      const onTouchEnd = useCallback(e => {
+
+      const onSwipeEnd = useCallback(e => {
         if (!touchRef.current) return;
-        const dx = e.changedTouches[0].clientX - touchRef.current.x;
-        const dy = e.changedTouches[0].clientY - touchRef.current.y;
+        const dx = e.clientX - touchRef.current.x;
+        const dy = e.clientY - touchRef.current.y;
         touchRef.current = null;
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 25) return;
         if (Math.abs(dx) > Math.abs(dy)) handleMove(dx > 0 ? 'right' : 'left');
@@ -482,10 +492,10 @@
             width:'100vw', height:'100vh', position:'relative',
             background: 'radial-gradient(ellipse at 30% 30%, #0a0025 0%, #060010 40%, #0a000a 70%, #040018 100%)',
             display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center',
-            overflow:'hidden',
+            overflow:'hidden', touchAction:'none', userSelect:'none',
           }}
-          onTouchStart={phase==='play' ? onTouchStart : undefined}
-          onTouchEnd={phase==='play' ? onTouchEnd : undefined}
+          onPointerDown={phase==='play' ? onSwipeStart : undefined}
+          onPointerUp={phase==='play' ? onSwipeEnd : undefined}
         >
           {/* Ambient grid lines */}
           <div style={{position:'absolute',inset:0,opacity:0.04,backgroundImage:'linear-gradient(#00e5ff 1px,transparent 1px),linear-gradient(90deg,#00e5ff 1px,transparent 1px)',backgroundSize:'40px 40px',pointerEvents:'none'}}/>
@@ -525,7 +535,7 @@
               <div style={{color:'#556677',fontSize:13,marginTop:4}}>
                 ← → ↑ ↓ or WASD &nbsp;|&nbsp; Swipe on mobile
               </div>
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 marginTop:12,
                 padding:'14px 48px',
                 fontSize:22, fontWeight:900,
@@ -596,7 +606,7 @@
                   </div>
                 )}
                 <div style={{color:'#334455',fontSize:11}}>
-                  BEST: {maxTile.toLocaleString()}
+                  TOP TILE: {maxTile.toLocaleString()}
                 </div>
               </div>
 
@@ -681,7 +691,7 @@
                 textShadow:'0 0 15px #ff2d55,0 0 40px #ff2d55',
                 letterSpacing:3,
               }}>GAME OVER</div>
-              <div style={{color:'#556677',fontSize:14}}>Time ran out!</div>
+              <div style={{color:'#556677',fontSize:14}}>{canMove(grid) ? 'Time ran out!' : 'No moves left!'}</div>
               <div style={{display:'flex',gap:32,margin:'8px 0'}}>
                 <div style={{textAlign:'center'}}>
                   <div style={{fontSize:12,color:'#556677',letterSpacing:2}}>SCORE</div>
@@ -704,7 +714,7 @@
               <div style={{color:'#334455',fontSize:13}}>
                 Best tile: <span style={{color:'#00ffcc',textShadow:'0 0 8px #00ffcc',fontWeight:700}}>{getMaxTile(grid).toLocaleString()}</span>
               </div>
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 marginTop:8,
                 padding:'14px 44px',
                 fontSize:20, fontWeight:900,

@@ -166,11 +166,27 @@ function App() {
   const [displayHigh, setDisplayHigh] = useState(0);
   const [phase, setPhase] = useState('idle'); // idle | playing | gameover
 
+  const phaseRef = useRef('idle');
+  phaseRef.current = phase;
+
+  // Read-only view for the play-test bot.
+  useEffect(() => {
+    window.__game = {
+      get phase() { return { idle: 'menu', gameover: 'over' }[phaseRef.current] || 'playing'; },
+      get score() { return phaseRef.current === 'idle' ? 0 : (stateRef.current?.score || 0); },
+      get board() { return (stateRef.current?.board || []).map(r => r.map(c => (c ? 1 : 0))); },
+      get piece() {
+        const c = stateRef.current?.current;
+        return c ? { x: c.x, y: c.y, rot: c.rot, rotations: PIECES[c.type - 1] } : null;
+      },
+    };
+  }, []);
+
   const initState = useCallback(() => {
     const board = createBoard();
     const current = randomPiece();
     const next = randomPiece();
-    return { board, current, next, score: 0, level: 1, lines: 0, combo: 0 };
+    return { board, current, next, score: 0, level: 1, lines: 0, combo: 0, pieces: 0 };
   }, []);
 
   // Load high score (initialize key so tests can detect it)
@@ -186,9 +202,11 @@ function App() {
       localStorage.setItem('prismDropHighScore', String(score));
       setDisplayHigh(score);
     }
+    localStorage.setItem('arcade.2026-03-10.best', String(Math.max(prev, score)));
   }, []);
 
-  const dropInterval = useCallback((level) => Math.max(100, 800 - (level - 1) * 70), []);
+  // Also speeds up a little with every piece, so an untouched game ends in about a minute.
+  const dropInterval = useCallback((level, pieces) => Math.max(100, 680 - (level - 1) * 70 - pieces * 4), []);
 
   // Flash particles for line clear
   const particlesRef = useRef([]);
@@ -257,6 +275,7 @@ function App() {
       level,
       lines,
       combo,
+      pieces: s.pieces + 1,
     };
     setDisplayScore(Math.round(score));
   }, [saveHigh, spawnLineParticles]);
@@ -310,23 +329,21 @@ function App() {
 
   // Touch handling
   const touchRef = useRef(null);
-  const handleTouchStart = useCallback((e) => {
-    const t = e.touches[0];
+  const handlePointerDown = useCallback((t) => {
+    if (t.target.tagName === 'BUTTON') return;
+    try { t.currentTarget.setPointerCapture(t.pointerId); } catch (err) {}
     touchRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
   }, []);
 
-  const handleTouchEnd = useCallback((e) => {
+  const handlePointerUp = useCallback((t) => {
     if (!touchRef.current) return;
-    const t = e.changedTouches[0];
     const dx = t.clientX - touchRef.current.x;
     const dy = t.clientY - touchRef.current.y;
     const dt = Date.now() - touchRef.current.time;
     const adx = Math.abs(dx), ady = Math.abs(dy);
 
-    if (phase === 'idle' || phase === 'gameover') {
-      startGame();
-      return;
-    }
+    if (phase !== 'playing') return;
+
     if (adx < 10 && ady < 10 && dt < 250) { rotatePiece(); return; }
     if (adx > ady) {
       if (dx > 20) moveRight(); else moveLeft();
@@ -380,7 +397,7 @@ function App() {
       if (!s) return;
 
       // Auto drop
-      const interval = dropInterval(s.level);
+      const interval = dropInterval(s.level, s.pieces);
       if (now - lastDropRef.current > interval) {
         lastDropRef.current = now;
         const p = { ...s.current, y: s.current.y + 1 };
@@ -575,14 +592,9 @@ function App() {
       ctx.shadowBlur = 0;
       ctx.font = '14px Courier New';
       ctx.fillStyle = '#aaaaff';
-      ctx.fillText('← → to move  ↑ to rotate', W / 2, H / 2);
-      ctx.fillText('↓ soft drop  SPACE hard drop', W / 2, H / 2 + 24);
+      ctx.fillText('Keys: ← → move, ↑ rotate, SPACE drop', W / 2, H / 2);
+      ctx.fillText('Touch: swipe ← → move, tap turn, swipe ↑ drop', W / 2, H / 2 + 24);
       ctx.fillText('Clear rows to score!', W / 2, H / 2 + 50);
-      ctx.font = 'bold 16px Courier New';
-      ctx.fillStyle = '#ffff00';
-      ctx.shadowColor = '#ffff00';
-      ctx.shadowBlur = 10;
-      ctx.fillText('Press any key or tap to start', W / 2, H / 2 + 90);
     } else if (phase === 'gameover') {
       drawOverlay(ctx, W, H, offsetX, offsetY);
       ctx.textAlign = 'center';
@@ -597,11 +609,6 @@ function App() {
       ctx.fillText(`Score: ${stateRef.current?.score || 0}`, W / 2, H / 2 - 10);
       ctx.fillStyle = '#ff00ff';
       ctx.fillText(`High Score: ${displayHigh}`, W / 2, H / 2 + 15);
-      ctx.font = 'bold 15px Courier New';
-      ctx.fillStyle = '#00ffff';
-      ctx.shadowColor = '#00ffff';
-      ctx.shadowBlur = 10;
-      ctx.fillText('Press any key or tap to restart', W / 2, H / 2 + 55);
     }
   }, [phase, displayHigh]);
 
@@ -641,10 +648,9 @@ function App() {
 
   return (
     <div
-      style={{ userSelect: 'none', touchAction: 'none', cursor: 'pointer' }}
-      onClick={() => { if (phase === 'idle' || phase === 'gameover') startGame(); }}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
+      style={{ position: 'relative', userSelect: 'none', touchAction: 'none', cursor: 'pointer' }}
+      onPointerDown={handlePointerDown}
+      onPointerUp={handlePointerUp}
     >
       <canvas
         ref={canvasRef}
@@ -652,6 +658,20 @@ function App() {
         height={VIEW_H}
         style={{ display: 'block', width: Math.floor(VIEW_W * scale) }}
       />
+      {phase !== 'playing' && (
+        <button
+          data-testid="start-btn"
+          onClick={startGame}
+          style={{
+            position: 'absolute', left: '50%', top: '67%', transform: 'translateX(-50%)',
+            minWidth: 180, minHeight: 48, borderRadius: 24, border: '2px solid #00ffff',
+            background: '#06202a', color: '#fff', font: 'bold 18px Courier New', letterSpacing: 2,
+            boxShadow: '0 0 18px #00ffff88', cursor: 'pointer',
+          }}
+        >
+          {phase === 'idle' ? 'START' : 'PLAY AGAIN'}
+        </button>
+      )}
     </div>
   );
 }

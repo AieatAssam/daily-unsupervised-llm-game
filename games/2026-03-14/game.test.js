@@ -1,84 +1,47 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-14 Crystal Swap', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-14/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const SIZE = 7;
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Should show Crystal Swap title or game UI
-    expect(gameContent).toContain('Crystal');
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click PLAY button to start the game
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[id="root"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    // Start game first
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    // Rapid clicks
-    for (let i = 0; i < 10; i++) {
-      await page.click('body');
-      await page.waitForTimeout(50);
+// The adjacent swap that clears the most gems right away.
+function bestSwap(cells) {
+  const lined = g => {
+    const hit = new Set();
+    for (let i = 0; i < SIZE * SIZE; i++) {
+      const r = Math.floor(i / SIZE), c = i % SIZE;
+      if (c <= SIZE - 3 && g[i] === g[i + 1] && g[i] === g[i + 2]) [i, i + 1, i + 2].forEach(k => hit.add(k));
+      if (r <= SIZE - 3 && g[i] === g[i + SIZE] && g[i] === g[i + 2 * SIZE]) [i, i + SIZE, i + 2 * SIZE].forEach(k => hit.add(k));
     }
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Click the PLAY button to start the game (which initializes localStorage)
-    const playBtn = page.locator('button', { hasText: 'PLAY' });
-    if (await playBtn.count() > 0) {
-      await playBtn.click();
-    } else {
-      await page.click('body');
+    return hit.size;
+  };
+  let best = null;
+  for (let i = 0; i < cells.length; i++) {
+    for (const j of [i % SIZE < SIZE - 1 ? i + 1 : -1, i + SIZE < cells.length ? i + SIZE : -1]) {
+      if (j < 0) continue;
+      const g = [...cells];
+      [g[i], g[j]] = [g[j], g[i]];
+      const n = lined(g);
+      if (n && (!best || n > best.n)) best = { i, j, n };
     }
-    await page.waitForTimeout(1000);
+  }
+  return best;
+}
 
-    // Check localStorage
-    const storage = await page.evaluate(() => {
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('crystal')
-      );
-    });
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-03-14',
+  play: async (page, { mobile }) => {
+    const gems = page.locator('[data-testid="gem"]');
+    const tap = i => (mobile ? gems.nth(i).tap({ force: true }) : gems.nth(i).click({ force: true }));
+    const end = Date.now() + 10000;
+    while (Date.now() < end) {
+      // let cascades finish before reading the board
+      await page.waitForFunction(() => !window.__game.busy);
+      if (await page.evaluate(() => window.__game.phase !== 'playing')) break;
+      const move = bestSwap(await gems.evaluateAll(els => els.map(e => e.dataset.color)));
+      if (!move) break;
+      await tap(move.i);
+      await tap(move.j);
+      await page.waitForTimeout(100);
+    }
+  },
+  // Losing needs no input: the 90-second clock runs out.
 });

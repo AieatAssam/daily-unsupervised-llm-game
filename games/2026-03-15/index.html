@@ -129,6 +129,7 @@
     const BEAM_HIT_WIDTH = 14; // slightly wider hitbox for feel
     const MAX_LIVES = 3;
     const INVINCIBLE_MS = 1800;
+    const ARM_MS = 1200; // a new beam is only an outline at first, and harmless
 
     // Crystal colors
     const CRYSTAL_COLORS = ['#00ffff','#ff00ff','#ffff00','#00ff88','#ff6600','#8888ff'];
@@ -145,7 +146,7 @@
       const dir = Math.random() < 0.5 ? 1 : -1;
       const colors = ['#ff0044','#ff6600','#ff00ff'];
       const color = colors[Math.floor(Math.random() * colors.length)];
-      return { id, pivotX, pivotY, angle, length, speed: speed * dir, color };
+      return { id, pivotX, pivotY, angle, length, speed: speed * dir, color, born: performance.now() };
     }
 
     function makeCrystal(id, W, H, avoidX, avoidY) {
@@ -200,6 +201,17 @@
 
       const phaseRef = useRef(phase);
       phaseRef.current = phase;
+
+      // Read-only view for the play-test bot.
+      useEffect(() => {
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over' }[phaseRef.current] || 'playing'; },
+          get score() { return phaseRef.current === 'start' ? 0 : (stateRef.current?.score || 0); },
+          get player() { const s = stateRef.current; return s ? { x: s.playerX, y: s.playerY } : null; },
+          get beams() { return (stateRef.current?.beams || []).map(b => ({ x: b.pivotX, y: b.pivotY, angle: b.angle, speed: b.speed })); },
+          get crystals() { return (stateRef.current?.crystals || []).map(c => ({ x: c.x, y: c.y })); },
+        };
+      }, []);
 
       // Init game state
       function initState(W, H) {
@@ -303,6 +315,19 @@
           const y1 = beam.pivotY - sin * beam.length;
           const x2 = beam.pivotX + cos * beam.length;
           const y2 = beam.pivotY + sin * beam.length;
+
+          if (now - beam.born < ARM_MS) {
+            ctx.save();
+            ctx.setLineDash([10, 10]);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.strokeStyle = hexAlpha(beam.color, 0.3 + 0.5 * ((now - beam.born) / ARM_MS));
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+            continue;
+          }
 
           // Outer glow
           ctx.beginPath();
@@ -486,6 +511,7 @@
         // Check beam collisions
         if (now > st.invincibleUntil) {
           for (const beam of st.beams) {
+            if (now - beam.born < ARM_MS) continue;
             const d = distToBeam(beam, st.playerX, st.playerY);
             if (d < PLAYER_RADIUS + BEAM_HIT_WIDTH / 2) {
               // Hit!
@@ -513,7 +539,10 @@
                 setPhase('gameover');
                 const best = Math.max(st.score, hiScore);
                 setHiScore(best);
-                try { localStorage.setItem('beamDodgeHighScore', best.toString()); } catch(e) {}
+                try {
+                  localStorage.setItem('beamDodgeHighScore', best.toString());
+                  localStorage.setItem('arcade.2026-03-15.best', best.toString());
+                } catch(e) {}
                 return;
               }
               break;
@@ -621,42 +650,15 @@
         return () => window.removeEventListener('resize', resize);
       }, []);
 
-      // Input handlers
-      const handleMouseMove = useCallback((e) => {
+      // Input: the orb heads for the mouse or finger
+      const handlePointerMove = useCallback((e) => {
         if (phaseRef.current !== 'playing') return;
-        const canvas = canvasRef.current;
-        const rect = canvas.getBoundingClientRect();
+        const rect = canvasRef.current.getBoundingClientRect();
         if (stateRef.current) {
           stateRef.current.targetX = e.clientX - rect.left;
           stateRef.current.targetY = e.clientY - rect.top;
         }
       }, []);
-
-      const handleTouchMove = useCallback((e) => {
-        if (phaseRef.current !== 'playing') return;
-        e.preventDefault();
-        const canvas = canvasRef.current;
-        const rect = canvas.getBoundingClientRect();
-        const touch = e.touches[0];
-        if (stateRef.current && touch) {
-          stateRef.current.targetX = touch.clientX - rect.left;
-          stateRef.current.targetY = touch.clientY - rect.top;
-        }
-      }, []);
-
-      const handleTouchStart = useCallback((e) => {
-        if (phaseRef.current === 'start' || phaseRef.current === 'gameover') {
-          startGame();
-          return;
-        }
-        handleTouchMove(e);
-      }, [startGame, handleTouchMove]);
-
-      const handleClick = useCallback(() => {
-        if (phaseRef.current === 'start' || phaseRef.current === 'gameover') {
-          startGame();
-        }
-      }, [startGame]);
 
       const livesArr = Array.from({ length: MAX_LIVES }, (_, i) => i < lives);
       const comboMult = combo >= 3 ? Math.max(1, Math.floor(combo / 3)) : 1;
@@ -665,11 +667,9 @@
         <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden', background: '#020008' }}>
           <canvas
             ref={canvasRef}
-            style={{ display: 'block', cursor: phase === 'playing' ? 'none' : 'default' }}
-            onMouseMove={handleMouseMove}
-            onClick={handleClick}
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
+            style={{ display: 'block', touchAction: 'none', cursor: phase === 'playing' ? 'none' : 'default' }}
+            onPointerDown={handlePointerMove}
+            onPointerMove={handlePointerMove}
           />
 
           {/* Danger flash overlay */}
@@ -747,11 +747,11 @@
 
           {/* Start Screen */}
           {phase === 'start' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0,
               display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
               background: 'rgba(2,0,8,0.85)',
-              backdropFilter: 'blur(4px)', cursor: 'pointer'
+              backdropFilter: 'blur(4px)', textAlign: 'center', padding: 16
             }}>
               <div style={{
                 fontSize: 'clamp(40px, 8vw, 72px)', fontWeight: 'bold', color: '#00ffff',
@@ -764,7 +764,7 @@
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 40, color: 'rgba(255,255,255,0.7)', fontSize: 14, textAlign: 'center' }}>
-                <div>🖱️ <strong>Move mouse</strong> to guide your orb</div>
+                <div>🖱️ <strong>Move mouse or drag</strong> to guide your orb</div>
                 <div>💎 Collect <span style={{ color: '#00ffff' }}>crystals</span> for points</div>
                 <div>⚡ Chain picks for <span style={{ color: '#ffff00' }}>combo multipliers</span></div>
                 <div>🔴 <span style={{ color: '#ff4466' }}>Laser beams</span> rotate and multiply</div>
@@ -777,7 +777,7 @@
                 </div>
               )}
 
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 padding: '16px 48px', fontSize: 20, fontWeight: 'bold',
                 background: 'linear-gradient(135deg, #00ffff, #0066ff)',
                 color: '#000', border: 'none', borderRadius: 8, cursor: 'pointer',
@@ -795,11 +795,11 @@
 
           {/* Game Over */}
           {phase === 'gameover' && (
-            <div onClick={startGame} style={{
+            <div style={{
               position: 'absolute', inset: 0,
               display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
               background: 'rgba(2,0,8,0.88)',
-              backdropFilter: 'blur(4px)', cursor: 'pointer'
+              backdropFilter: 'blur(4px)'
             }}>
               <div style={{
                 fontSize: 'clamp(32px, 6vw, 56px)', fontWeight: 'bold', color: '#ff2244',
@@ -824,7 +824,7 @@
                 <div style={{ color: '#ff88ff', fontSize: 22, fontFamily: 'monospace' }}>{hiScore.toString().padStart(6, '0')}</div>
               </div>
 
-              <button onClick={startGame} style={{
+              <button data-testid="start-btn" onClick={startGame} style={{
                 padding: '14px 44px', fontSize: 18, fontWeight: 'bold',
                 background: 'linear-gradient(135deg, #ff2244, #ff6600)',
                 color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer',

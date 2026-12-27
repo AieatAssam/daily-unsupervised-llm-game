@@ -19,7 +19,7 @@
 <body>
   <div id="root"></div>
   <script type="text/babel">
-    const { useEffect, useRef } = React;
+    const { useEffect, useRef, useState } = React;
 
     // ── Audio helpers ────────────────────────────────────────────────────────
     const makeAudio = () => {
@@ -107,6 +107,21 @@
       S.bullets   = [];
       S.ship      = { x: S.W/2, y: S.H/2, angle: -Math.PI/2, vx: 0, vy: 0 };
       S.invTimer  = 200;
+      S.spawnT    = 360;
+    };
+
+    // Every few seconds a rock drifts in from an edge, aimed at the ship: sitting still is not safe.
+    const incomingRock = (G) => {
+      let x, y;
+      for (let i = 0; i < 40; i++) {
+        const side = Math.floor(Math.random() * 4);
+        x = side === 0 ? 0 : side === 1 ? G.W - 1 : Math.random() * G.W;
+        y = side === 2 ? 0 : side === 3 ? G.H - 1 : Math.random() * G.H;
+        if (dist(x, y, G.ship.x, G.ship.y) > 260) break;
+      }
+      const a = Math.atan2(G.ship.y - y, G.ship.x - x);
+      const speed = 1.4 + Math.min(1.4, G.level * 0.15);
+      return makeAsteroid(x, y, LARGE, Math.cos(a) * speed, Math.sin(a) * speed);
     };
 
     // ── Draw helpers ──────────────────────────────────────────────────────────
@@ -156,6 +171,7 @@
     const drawHUD = (ctx, S, W, H) => {
       ctx.save();
       ctx.shadowBlur = 12;
+      const narrow = W < 600;
       // score
       ctx.shadowColor = '#00ffff'; ctx.fillStyle = '#00ffff';
       ctx.font = 'bold 26px "Courier New"'; ctx.textAlign = 'left';
@@ -166,13 +182,13 @@
       // level
       ctx.textAlign = 'center'; ctx.shadowColor = '#ffff00'; ctx.fillStyle = '#ffff00';
       ctx.font = '20px "Courier New"';
-      ctx.fillText('LEVEL ' + S.level, W/2, 36);
+      ctx.fillText('LEVEL ' + S.level, W/2, narrow ? 88 : 36);
       // combo
       if (S.combo >= 2) {
         const sz = Math.min(22 + S.combo * 2, 38);
         ctx.font = `bold ${sz}px "Courier New"`;
         ctx.shadowColor = '#ff6600'; ctx.fillStyle = '#ff6600';
-        ctx.fillText('x' + Math.min(S.combo, 10) + ' COMBO!', W/2, 64);
+        ctx.fillText('x' + Math.min(S.combo, 10) + ' COMBO!', W/2, narrow ? 122 : 74);
       }
       // lives
       ctx.textAlign = 'right'; ctx.shadowColor = '#00ff88'; ctx.fillStyle = '#00ff88';
@@ -186,6 +202,9 @@
       ctx.fillStyle = 'rgba(0,0,10,0.55)';
       ctx.fillRect(0, 0, W, H);
       ctx.textAlign = 'center'; ctx.shadowBlur = 30;
+      // shrink the whole card on narrow screens so no line is clipped
+      const k = Math.min(1, W / 620);
+      ctx.translate(W / 2, H / 2); ctx.scale(k, k); ctx.translate(-W / 2, -H / 2);
       ctx.shadowColor = '#00ffff'; ctx.fillStyle = '#00ffff';
       ctx.font = 'bold 60px "Courier New"';
       ctx.fillText(text, W/2, H/2 - 70);
@@ -197,8 +216,8 @@
         ctx.font = '22px "Courier New"'; ctx.shadowColor = '#ff00ff'; ctx.fillStyle = '#ff00ff';
         ctx.fillText('BEST: ' + S.high, W/2, H/2 + 30);
       }
-      ctx.font = '18px "Courier New"'; ctx.shadowColor = '#ffffff'; ctx.fillStyle = '#ffffff';
-      ctx.fillText(hint, W/2, H/2 + 85);
+      ctx.font = `${k < 1 ? 22 : 18}px "Courier New"`; ctx.shadowColor = '#ffffff'; ctx.fillStyle = '#ffffff';
+      ctx.fillText(hint, W/2, H/2 + 68);
       ctx.restore();
     };
 
@@ -225,6 +244,9 @@
       const S = useRef(null); // master mutable state
       const touch = useRef({ left: false, right: false, thrust: false, shoot: false });
       const raf = useRef(null);
+      const startRef = useRef(null);
+      const pointers = useRef(new Map());
+      const [phase, setPhase] = useState('title');
 
       useEffect(() => {
         const canvas = canvasRef.current;
@@ -263,9 +285,23 @@
         const resume = () => { if (G.audio?.state === 'suspended') G.audio.resume(); };
 
         const startGame = () => {
+          resume();
           G.score = 0; G.combo = 0; G.level = 1; G.lives = 3;
+          G.particles = []; G.keys = {}; G.shootCD = 0;
+          pointers.current.clear();
+          touch.current = { left: false, right: false, thrust: false, shoot: false };
           initLevel(G, G.level);
           G.phase = 'playing';
+          setPhase('playing');
+        };
+        startRef.current = startGame;
+
+        // Read-only view for the play-test bot.
+        window.__game = {
+          get phase() { return { title: 'menu', gameover: 'over' }[G.phase] || 'playing'; },
+          get score() { return G.score; },
+          get ship() { return { x: G.ship.x, y: G.ship.y, angle: G.ship.angle, vx: G.ship.vx, vy: G.ship.vy }; },
+          get rocks() { return G.asteroids.map(a => ({ x: a.x, y: a.y, vx: a.vx, vy: a.vy, r: a.r })); },
         };
 
         const onKey = (e) => {
@@ -280,12 +316,6 @@
         };
         window.addEventListener('keydown', onKey);
         window.addEventListener('keyup', onKey);
-
-        canvas.addEventListener('click', () => {
-          resume();
-          if (G.phase === 'title') startGame();
-          else if (G.phase === 'gameover') startGame();
-        });
 
         // ── Shoot ────────────────────────────────────────────────────────────
         const shoot = () => {
@@ -319,7 +349,7 @@
             drawOverlay(ctx, { high: G.high }, W, H,
               'VOID STRIKE',
               '← → Rotate · ↑ Thrust · Space Shoot',
-              'Click or press any key to launch');
+              W < 600 ? 'Touch: top thrust, sides turn, middle fire' : 'Shoot every rock. Do not get hit.');
             raf.current = requestAnimationFrame(loop);
             return;
           }
@@ -365,6 +395,12 @@
             G.ship.vy *= Math.pow(0.99, dt);
             G.ship.x = wrap(G.ship.x + G.ship.vx * dt, W);
             G.ship.y = wrap(G.ship.y + G.ship.vy * dt, H);
+
+            G.spawnT -= dt;
+            if (G.spawnT <= 0) {
+              G.asteroids.push(incomingRock(G));
+              G.spawnT = Math.max(210, 480 - G.level * 40);
+            }
 
             // Move bullets
             G.bullets = G.bullets.filter(b => {
@@ -448,6 +484,8 @@
                 beep(G.audio, 'sawtooth', 80, 0.5, 0.4);
                 if (G.lives <= 0) {
                   G.phase = 'gameover';
+                  localStorage.setItem('arcade.2026-03-11.best', String(G.high));
+                  setPhase('gameover');
                 } else {
                   G.ship = { x: W/2, y: H/2, angle: -Math.PI/2, vx: 0, vy: 0 };
                 }
@@ -501,10 +539,13 @@
             // Mobile touch hint
             if (W < 600) {
               ctx.save();
-              ctx.fillStyle = 'rgba(255,255,255,0.25)';
-              ctx.font = '11px "Courier New"';
+              ctx.fillStyle = 'rgba(255,255,255,0.45)';
+              ctx.font = 'bold 14px "Courier New"';
               ctx.textAlign = 'center';
-              ctx.fillText('↑Thrust · ←Left · →Right · Center=Shoot', W/2, H - 12);
+              ctx.fillText('HOLD TOP: THRUST', W/2, H * 0.3);
+              ctx.fillText('◀ TURN', W * 0.165, H - 40);
+              ctx.fillText('FIRE', W / 2, H - 40);
+              ctx.fillText('TURN ▶', W * 0.835, H - 40);
               ctx.restore();
             }
           }
@@ -514,7 +555,7 @@
             drawOverlay(ctx, G, W, H,
               'GAME OVER',
               'SCORE: ' + G.score,
-              'Click or Space to restart');
+              'Rocks keep coming. Keep moving.');
           }
 
           raf.current = requestAnimationFrame(loop);
@@ -530,37 +571,60 @@
         };
       }, []);
 
-      // Touch zones: top 38% = thrust, bottom-left = rotate left, bottom-right = rotate right, bottom-center = shoot
-      const onTouch = (e, active) => {
-        e.preventDefault();
-        const G = S.current;
-        if (!G) return;
-        if (G.audio?.state === 'suspended') G.audio.resume();
-        if (G.phase === 'title') { G.phase = 'playing'; G.score=0; G.combo=0; G.level=1; G.lives=3; initLevel(G,1); return; }
-        if (G.phase === 'gameover') { G.score=0; G.combo=0; G.level=1; G.lives=3; initLevel(G,1); G.phase='playing'; return; }
-        const t = touch.current;
-        t.left = false; t.right = false; t.thrust = false; t.shoot = false;
-        // Always re-evaluate remaining touches (fixes multi-touch: lifting one finger
-        // shouldn't cancel controls from fingers still held down)
-        Array.from(e.touches).forEach(pt => {
-          const x = pt.clientX, y = pt.clientY;
-          const W = window.innerWidth, H = window.innerHeight;
+      // Hold zones: top 38% = thrust, bottom-left / right = turn, bottom-centre = fire.
+      // Every held finger (or mouse button) counts, so turning and firing can be combined.
+      const readPointers = () => {
+        const t = { left: false, right: false, thrust: false, shoot: false };
+        const W = window.innerWidth, H = window.innerHeight;
+        pointers.current.forEach(({ x, y }) => {
           if (y < H * 0.38) t.thrust = true;
           else if (x < W * 0.33) t.left = true;
           else if (x > W * 0.67) t.right = true;
           else t.shoot = true;
         });
+        touch.current = t;
+      };
+      const press = e => {
+        if (S.current?.phase !== 'playing') return;
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        readPointers();
+      };
+      const move = e => {
+        if (!pointers.current.has(e.pointerId)) return;
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        readPointers();
+      };
+      const release = e => {
+        pointers.current.delete(e.pointerId);
+        readPointers();
       };
 
       return (
-        <canvas
-          ref={canvasRef}
-          style={{ display: 'block', background: '#050510', touchAction: 'none' }}
-          onTouchStart={e => onTouch(e, true)}
-          onTouchMove={e => onTouch(e, true)}
-          onTouchEnd={e => onTouch(e, false)}
-          onTouchCancel={e => onTouch(e, false)}
-        />
+        <React.Fragment>
+          <canvas
+            ref={canvasRef}
+            style={{ display: 'block', background: '#050510', touchAction: 'none' }}
+            onPointerDown={press}
+            onPointerMove={move}
+            onPointerUp={release}
+            onPointerCancel={release}
+          />
+          {phase !== 'playing' && (
+            <button
+              data-testid="start-btn"
+              onClick={() => startRef.current()}
+              style={{
+                position: 'fixed', left: '50%', top: 'calc(50% + 100px)', transform: 'translateX(-50%)',
+                minWidth: 190, minHeight: 50, borderRadius: 25, border: '2px solid #00ffff',
+                background: '#06202a', color: '#fff', font: 'bold 20px "Courier New"', letterSpacing: 2,
+                boxShadow: '0 0 20px #00ffff88', cursor: 'pointer',
+              }}
+            >
+              {phase === 'title' ? 'LAUNCH' : 'FLY AGAIN'}
+            </button>
+          )}
+        </React.Fragment>
       );
     };
 

@@ -1,83 +1,75 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-10 Prism Drop', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-10/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1000);
-  });
+const read = page => page.evaluate(() => {
+  const g = window.__game;
+  return { phase: g.phase, board: g.board, piece: g.piece };
+});
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-    expect(body.length).toBeGreaterThan(0);
-
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot   = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    // Rapid keypresses — move, rotate, soft drop, hard drop
-    for (let i = 0; i < 20; i++) {
-      const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
-      await page.keyboard.press(keys[i % 4]);
-      await page.waitForTimeout(25);
+// Best landing spot for the falling piece: clear rows, avoid holes, stay low and flat.
+function plan({ board, piece }) {
+  const rows = board.length, cols = board[0].length;
+  let best = null;
+  piece.rotations.forEach((cells, rot) => {
+    for (let x = 0; x < cols; x++) {
+      if (cells.some(([cx]) => x + cx >= cols)) continue;
+      const fits = y => cells.every(([cx, cy]) => y + cy < rows && !board[y + cy]?.[x + cx]);
+      let y = 0;
+      if (!fits(y)) continue;
+      while (fits(y + 1)) y++;
+      const next = board.map(r => [...r]);
+      for (const [cx, cy] of cells) next[y + cy][x + cx] = 1;
+      const lines = next.filter(r => r.every(Boolean)).length;
+      const left = next.filter(r => !r.every(Boolean));
+      const heights = [], holes = [];
+      for (let c = 0; c < cols; c++) {
+        const top = left.findIndex(r => r[c]);
+        heights.push(top < 0 ? 0 : left.length - top);
+        holes.push(top < 0 ? 0 : left.slice(top).filter(r => !r[c]).length);
+      }
+      const sum = a => a.reduce((n, v) => n + v, 0);
+      const bumps = sum(heights.slice(1).map((h, i) => Math.abs(h - heights[i])));
+      const value = 7.6 * lines - 0.51 * sum(heights) - 3.6 * sum(holes) - 0.18 * bumps;
+      if (!best || value > best.value) best = { x, rot, value };
     }
-    await page.keyboard.press('Space');
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
   });
+  return best;
+}
 
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1000);
+// One move at a time: arrow keys on desktop, taps and swipes on a phone.
+async function act(page, mobile, move) {
+  if (!mobile) {
+    return page.keyboard.press({ rotate: 'ArrowUp', left: 'ArrowLeft', right: 'ArrowRight', drop: 'Space' }[move]);
+  }
+  const canvas = page.locator('canvas');
+  if (move === 'rotate') return canvas.tap();
+  const box = await canvas.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const [dx, dy] = { left: [-60, 0], right: [60, 0], drop: [0, -80] }[move];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy);
+  await page.mouse.up();
+}
 
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-
-    await page.click('body');
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.waitForTimeout(500);
-
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') || k.includes('prismDrop')
-      )
-    );
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+defineGameSuite({
+  id: '2026-03-10',
+  play: async (page, { mobile }) => {
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      let s = await read(page);
+      if (s.phase !== 'playing') break;
+      const goal = plan(s);
+      for (let i = 0; i < 14; i++) {
+        s = await read(page);
+        const move = s.piece.rot !== goal.rot ? 'rotate'
+          : s.piece.x < goal.x ? 'right' : s.piece.x > goal.x ? 'left' : null;
+        if (!move) break;
+        await act(page, mobile, move);
+        await page.waitForTimeout(30);
+      }
+      await act(page, mobile, 'drop');
+      await page.waitForTimeout(80);
+    }
+  },
+  // Losing needs no input: untouched pieces stack up to the top in about a minute.
 });

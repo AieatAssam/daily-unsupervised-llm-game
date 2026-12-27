@@ -23,6 +23,9 @@
 
     const BALL_R = 13;
     const POCKET_R = 20;
+    // A ball drops when it reaches the mouth of a pocket. The cushions keep ball centres 13px in,
+    // so a capture radius of POCKET_R alone left the corners all but impossible to hit.
+    const CAPTURE_R = POCKET_R + 10;
     const FRICTION = 0.984;
     const MAX_SPEED = 22;
     const BALL_COLORS = ['#ff006e','#00ffcc','#ffbe0b','#8338ec','#fb5607','#3a86ff','#ff99cc','#66ff99'];
@@ -239,9 +242,26 @@
               g.highScore = g.score;
               localStorage.setItem('pocketRush_highScore', String(g.highScore));
             }
+            localStorage.setItem('arcade.2026-03-17.best', String(Math.max(g.score, g.highScore)));
           }
         }, 1000);
         return () => clearInterval(tick);
+      }, []);
+
+      // Read-only view for the play-test bot (the canvas fills the window).
+      useEffect(() => {
+        const live = () => G.current.balls.filter(b => !b.pocketed);
+        window.__game = {
+          get phase() { return { idle: 'menu', gameover: 'over' }[G.current.phase] || 'playing'; },
+          get score() { return G.current.score; },
+          get ready() { return G.current.canShoot; },
+          get cue() { const c = live().find(b => b.isCue); return c ? { x: c.x, y: c.y } : null; },
+          get balls() { return live().filter(b => !b.isCue).map(b => ({ x: b.x, y: b.y })); },
+          get pockets() {
+            const c = canvasRef.current;
+            return getPockets(getTable(c.width, c.height));
+          },
+        };
       }, []);
 
       // Main render loop — only runs once (empty deps)
@@ -372,7 +392,7 @@
             active.forEach(b => {
               pockets.forEach(p => {
                 if (b.pocketed) return;
-                if (Math.hypot(b.x - p.x, b.y - p.y) < POCKET_R) {
+                if (Math.hypot(b.x - p.x, b.y - p.y) < CAPTURE_R) {
                   if (b.isCue) {
                     // Scratch: respawn cue ball, reset combo
                     b.x = t.x + t.w * 0.5;
@@ -524,7 +544,7 @@
 
           // ── HUD ──
           if (g.phase === 'playing') {
-            const fs = Math.min(18, W * 0.024);
+            const fs = Math.max(14, Math.min(18, W * 0.024));
             ctx.shadowBlur = 0;
             ctx.globalAlpha = 1;
 
@@ -542,7 +562,7 @@
             ctx.fillStyle = tc;
             ctx.shadowColor = tc;
             ctx.textAlign = 'center';
-            ctx.font = `bold ${Math.min(22, W * 0.028)}px monospace`;
+            ctx.font = `bold ${Math.max(17, Math.min(22, W * 0.028))}px monospace`;
             ctx.fillText(`⏱ ${g.timeLeft}s`, W * 0.5, t.y * 0.52);
 
             // Right side: combo or level
@@ -563,9 +583,9 @@
             // "Shoot" hint when can shoot
             if (g.canShoot) {
               ctx.fillStyle = 'rgba(255,255,255,0.35)';
-              ctx.font = `${Math.min(13, W * 0.016)}px monospace`;
+              ctx.font = `${Math.max(12, Math.min(13, W * 0.016))}px monospace`;
               ctx.textAlign = 'center';
-              ctx.fillText('Click & drag to aim — release to shoot', W * 0.5, t.y + t.h + 14);
+              ctx.fillText('Drag toward a ball, release to shoot', W * 0.5, t.y + t.h + 24);
             }
           }
         };
@@ -585,8 +605,8 @@
 
       const onDown = (e) => {
         const g = G.current;
-        if (g.phase === 'idle') { startGame(); return; }
         if (g.phase !== 'playing' || !g.canShoot) return;
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {}
         const pos = getPos(e);
         g.aiming = true;
         g.aimX = pos.x; g.aimY = pos.y;
@@ -615,17 +635,13 @@
         g.audio?.shoot();
       };
 
-      const onTouchStart = (e) => { e.preventDefault(); onDown(e.touches[0]); };
-      const onTouchMove  = (e) => { e.preventDefault(); onMove(e.touches[0]); };
-      const onTouchEnd   = (e) => { e.preventDefault(); onUp(e.changedTouches[0]); };
-
       return (
         <div id="game-root" style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
           <canvas
             ref={canvasRef}
-            style={{ display: 'block', cursor: 'crosshair' }}
-            onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp}
-            onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}
+            style={{ display: 'block', cursor: 'crosshair', touchAction: 'none' }}
+            onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
+            onPointerCancel={() => { G.current.aiming = false; }}
           />
 
           {/* Idle screen */}
@@ -647,6 +663,7 @@
                 </div>
               )}
               <button
+                data-testid="start-btn"
                 onClick={startGame}
                 style={{ background: 'linear-gradient(135deg,#00ff88,#00cc55)', border: 'none', color: '#001a0d', fontFamily: 'monospace', fontWeight: 'bold', fontSize: 22, padding: '14px 54px', borderRadius: 10, cursor: 'pointer', boxShadow: '0 0 40px #00ff8866', letterSpacing: 3 }}
               >
@@ -676,6 +693,7 @@
                 Best: {ui.highScore}
               </div>
               <button
+                data-testid="start-btn"
                 onClick={startGame}
                 style={{ background: 'linear-gradient(135deg,#ff006e,#cc0044)', border: 'none', color: '#fff', fontFamily: 'monospace', fontWeight: 'bold', fontSize: 20, padding: '13px 46px', borderRadius: 10, cursor: 'pointer', boxShadow: '0 0 30px #ff006e77', letterSpacing: 2 }}
               >

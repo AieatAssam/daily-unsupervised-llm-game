@@ -26,6 +26,9 @@
     const CW = COLS * CELL; // 480
     const CH = ROWS * CELL; // 520
     const RADIUS = CELL * 0.32;
+    const CLOCK_START = 40; // seconds on the clock at the start of a run
+    const CLOCK_GEM = 4;    // seconds each gem buys
+    const CLOCK_MAX = 60;
     const MAX_SPD = 7;
     const GRAV_A = 0.55;
     const FRICTION = 0.96;
@@ -149,7 +152,9 @@
       });
 
       // Sync local game vars into closure
-      const gameVarsRef = useRef({ score: 0, lives: 3, combo: 0, phase: 'start', levelIdx: 0 });
+      const gameVarsRef = useRef({ score: 0, lives: 3, combo: 0, phase: 'start', levelIdx: 0, clock: CLOCK_START });
+      const startRef = useRef(null);
+      const clockRef = useRef(null);
 
       useEffect(() => {
         const canvas = canvasRef.current;
@@ -176,12 +181,14 @@
 
         function pushHud() {
           const hs = Math.max(gv.score, parseInt(localStorage.getItem('gravShift_hs') || '0'));
+          if (gv.phase === 'gameover' || gv.phase === 'win') localStorage.setItem('arcade.2026-03-19.best', String(hs));
           setHud({ score: gv.score, level: gv.levelIdx + 1, lives: gv.lives, combo: gv.combo, phase: gv.phase, hs });
         }
 
         function startGame() {
           if (!audioRef.current) audioRef.current = makeAudio();
           gv.score = 0; gv.lives = 3; gv.combo = 0; gv.levelIdx = 0; gv.phase = 'playing';
+          gv.clock = CLOCK_START; gv.timedOut = false;
           gsRef.current = buildLevel(0);
           pushHud();
         }
@@ -195,6 +202,7 @@
             gsRef.current = null;
           } else {
             gsRef.current = buildLevel(gv.levelIdx);
+            gv.phase = 'playing';
           }
           pushHud();
         }
@@ -226,7 +234,18 @@
         function update(dt) {
           const gs = gsRef.current;
           if (!gs || gv.phase !== 'playing') return;
-          gs.elapsed += dt / 60; // seconds
+          gs.elapsed += dt / 1000; // seconds
+          gv.clock -= dt / 1000;
+          if (gv.clock <= 0) {
+            gv.clock = 0;
+            gv.timedOut = true;
+            gv.phase = 'gameover';
+            const hs = Math.max(gv.score, parseInt(localStorage.getItem('gravShift_hs') || '0'));
+            localStorage.setItem('gravShift_hs', String(hs));
+            gsRef.current = null;
+            pushHud();
+            return;
+          }
 
           const ball = gs.ball;
           const { dx: gx, dy: gy } = gs.gravity;
@@ -275,6 +294,7 @@
             gs.gemsLeft--;
             gv.combo++;
             gv.score += 100 * gv.combo;
+            gv.clock = Math.min(CLOCK_MAX, gv.clock + CLOCK_GEM);
             spawnParticles(gs, ball.x, ball.y, '#00ffcc', 10);
             audioRef.current?.gem();
             pushHud();
@@ -484,7 +504,7 @@
               ctx.shadowColor = '#ff4444'; ctx.shadowBlur = 28;
               ctx.fillStyle = '#ff4444';
               ctx.font = 'bold 44px Courier New';
-              ctx.fillText('GAME OVER', CW / 2, CH / 2 - 50);
+              ctx.fillText(gv.timedOut ? "TIME'S UP" : 'GAME OVER', CW / 2, CH / 2 - 50);
             } else {
               ctx.shadowColor = '#ffcc00'; ctx.shadowBlur = 28;
               ctx.fillStyle = '#ffcc00';
@@ -495,10 +515,6 @@
             ctx.fillStyle = '#ffffff';
             ctx.font = '22px Courier New';
             ctx.fillText(`Score: ${gv.score.toLocaleString()}`, CW / 2, CH / 2 + 4);
-            const pulse3 = Math.sin(t * 3) * 0.3 + 0.7;
-            ctx.fillStyle = `rgba(200,180,255,${pulse3})`;
-            ctx.font = '17px Courier New';
-            ctx.fillText('Click / Tap to play again', CW / 2, CH / 2 + 54);
           }
         }
 
@@ -511,21 +527,14 @@
 
           ctx.shadowBlur = 8;
           ctx.fillStyle = '#00ffcc';
-          ctx.font = '15px Courier New';
-          ctx.fillText('Shift gravity · Collect all gems', CW / 2, CH / 2 - 38);
-          ctx.fillText('Reach the portal', CW / 2, CH / 2 - 18);
-
+          ctx.font = '18px Courier New';
+          ctx.fillText('Shift gravity to roll the ball', CW / 2, CH / 2 - 38);
+          ctx.fillText('Grab every gem, reach the portal', CW / 2, CH / 2 - 14);
           ctx.fillStyle = '#aaaacc';
-          ctx.font = '13px Courier New';
-          ctx.fillText('Arrow Keys  /  WASD  to shift gravity', CW / 2, CH / 2 + 8);
-          ctx.fillText('Swipe on mobile', CW / 2, CH / 2 + 28);
-          ctx.fillText('Avoid red spikes  ·  Collect cyan gems', CW / 2, CH / 2 + 52);
-
-          const p = Math.sin(t * 2.8) * 0.3 + 0.7;
-          ctx.fillStyle = `rgba(255, 210, 0, ${p})`;
-          ctx.shadowColor = '#ffcc00'; ctx.shadowBlur = 14 * p;
-          ctx.font = 'bold 20px Courier New';
-          ctx.fillText('CLICK TO PLAY', CW / 2, CH / 2 + 108);
+          ctx.font = '17px Courier New';
+          ctx.fillText('Swipe, or Arrow keys / WASD', CW / 2, CH / 2 + 14);
+          ctx.fillText('Red spikes cost a life', CW / 2, CH / 2 + 40);
+          ctx.fillText('Gems add time to the clock', CW / 2, CH / 2 + 64);
           ctx.shadowBlur = 0;
         }
 
@@ -556,7 +565,7 @@
         function handleKey(e) {
           const dir = DIRS[e.key];
           if (dir) { e.preventDefault(); }
-          if (gv.phase !== 'playing') { handleAction(); return; }
+          if (gv.phase !== 'playing') { if (dir || e.key === 'Enter' || e.key === ' ') handleAction(); return; }
           if (!dir || !gsRef.current) return;
           const gs = gsRef.current;
           if (dir.dx !== gs.gravity.dx || dir.dy !== gs.gravity.dy) {
@@ -567,16 +576,18 @@
           }
         }
 
-        let touchStartX = 0, touchStartY = 0;
-        function handleTouchStart(e) {
-          touchStartX = e.touches[0].clientX;
-          touchStartY = e.touches[0].clientY;
-          handleAction();
+        // Swipe with a finger or drag with the mouse
+        let from = null;
+        function handleDown(e) {
+          from = { x: e.clientX, y: e.clientY };
+          try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
         }
-        function handleTouchEnd(e) {
+        function handleUp(e) {
+          if (!from) return;
+          const dx = e.clientX - from.x;
+          const dy = e.clientY - from.y;
+          from = null;
           if (gv.phase !== 'playing' || !gsRef.current) return;
-          const dx = e.changedTouches[0].clientX - touchStartX;
-          const dy = e.changedTouches[0].clientY - touchStartY;
           if (Math.max(Math.abs(dx), Math.abs(dy)) < 25) return;
           const gs = gsRef.current;
           let dir;
@@ -591,17 +602,28 @@
         }
 
         window.addEventListener('keydown', handleKey);
-        canvas.addEventListener('click', handleAction);
-        canvas.addEventListener('touchstart', handleTouchStart, { passive: true });
-        canvas.addEventListener('touchend', handleTouchEnd, { passive: true });
+        canvas.addEventListener('pointerdown', handleDown);
+        canvas.addEventListener('pointerup', handleUp);
+        startRef.current = startGame;
+
+        // Read-only view for the play-test bot.
+        window.__game = {
+          get phase() { return { start: 'menu', gameover: 'over', win: 'over' }[gv.phase] || 'playing'; },
+          get score() { return gv.score; },
+          get ball() { const g = gsRef.current; return g ? { x: g.ball.x, y: g.ball.y } : null; },
+          get grid() { return gsRef.current ? gsRef.current.grid.map(r => [...r]) : null; },
+        };
+        const tick = setInterval(() => {
+          if (clockRef.current) clockRef.current.textContent = Math.ceil(gv.clock) + 's';
+        }, 100);
 
         return () => {
+          clearInterval(tick);
           cancelAnimationFrame(rafRef.current);
           window.removeEventListener('keydown', handleKey);
           window.removeEventListener('resize', fitCanvas);
-          canvas.removeEventListener('click', handleAction);
-          canvas.removeEventListener('touchstart', handleTouchStart);
-          canvas.removeEventListener('touchend', handleTouchEnd);
+          canvas.removeEventListener('pointerdown', handleDown);
+          canvas.removeEventListener('pointerup', handleUp);
         };
       }, []);
 
@@ -616,6 +638,7 @@
               fontFamily: 'Courier New', fontSize: '13px',
               width: Math.min(CW, window.innerWidth - 8) + 'px', justifyContent: 'space-between', flexWrap: 'wrap',
             }}>
+              <span>TIME <span ref={clockRef} style={{ color: '#ffcc00', fontWeight: 'bold' }}></span></span>
               <span>LV <span style={{ color: '#cc88ff', fontWeight: 'bold' }}>{hud.level}</span></span>
               <span>SCORE <span style={{ color: '#00ffcc', fontWeight: 'bold' }}>{hud.score.toLocaleString()}</span></span>
               <span>COMBO <span style={{ color: '#ffcc00', fontWeight: 'bold' }}>×{hud.combo}</span></span>
@@ -623,7 +646,21 @@
               <span>BEST <span style={{ color: '#ff88cc', fontWeight: 'bold' }}>{hud.hs.toLocaleString()}</span></span>
             </div>
           )}
-          <canvas ref={canvasRef} style={{ display: 'block', cursor: 'pointer', borderRadius: '4px', boxShadow: '0 0 50px rgba(130,50,255,0.45)' }} />
+          {(hud.phase === 'start' || hud.phase === 'gameover' || hud.phase === 'win') && (
+            <button
+              data-testid="start-btn"
+              onClick={() => startRef.current()}
+              style={{
+                position: 'fixed', left: '50%', top: 'calc(50% + 90px)', transform: 'translateX(-50%)',
+                minWidth: 180, minHeight: 48, borderRadius: 24, border: '2px solid #ffcc00',
+                background: '#1a1030', color: '#fff', font: 'bold 19px Courier New', letterSpacing: 2,
+                boxShadow: '0 0 20px #ffcc0088', cursor: 'pointer', zIndex: 5,
+              }}
+            >
+              {hud.phase === 'start' ? 'PLAY' : 'PLAY AGAIN'}
+            </button>
+          )}
+          <canvas ref={canvasRef} style={{ display: 'block', touchAction: 'none', borderRadius: '4px', boxShadow: '0 0 50px rgba(130,50,255,0.45)' }} />
           {hud.phase === 'playing' && (
             <div style={{ marginTop: '7px', color: '#554488', fontFamily: 'Courier New', fontSize: '11px', textAlign: 'center' }}>
               Arrow Keys / WASD · Swipe to shift gravity

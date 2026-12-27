@@ -26,15 +26,12 @@ defineGameSuite({
       await page.waitForTimeout(40);
     }
   },
-  // Losing: keep out of the puck's way.
+  // Losing: park the paddle in a corner and let the serves in. Math.random is
+  // pinned so that each serve goes straight down the middle, otherwise five
+  // conceded goals can take longer than the suite is willing to wait.
   lose: async page => {
     const box = await canvasBox(page);
-    const end = Date.now() + 100000;
-    while (Date.now() < end) {
-      const { phase, puck } = await page.evaluate(() => window.__game);
-      if (phase !== 'playing') break;
-      await page.mouse.move(box.x + (puck > 0.5 ? 0.03 : 0.97) * box.width, box.y + box.height * 0.85);
-      await page.waitForTimeout(80);
-    }
+    await page.evaluate(() => { Math.random = () => 0.5; });
+    await page.mouse.move(box.x + 0.03 * box.width, box.y + box.height * 0.85);
   },
 });

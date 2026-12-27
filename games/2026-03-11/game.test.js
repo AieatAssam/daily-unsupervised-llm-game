@@ -1,83 +1,51 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-11 Void Strike', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-11/index.html');
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1000);
-  });
+const read = page => page.evaluate(() => {
+  const g = window.__game;
+  return { phase: g.phase, ship: g.ship, rocks: g.rocks };
+});
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
+// Which way to turn to face where the nearest rock will be; 'fire' once lined up.
+function decide({ ship, rocks }) {
+  const near = rocks.map(r => ({ ...r, d: Math.hypot(r.x - ship.x, r.y - ship.y) })).sort((a, b) => a.d - b.d)[0];
+  if (!near) return null;
+  const t = near.d / 11; // bullet flight time in frames
+  const aim = Math.atan2(near.y + near.vy * t - ship.y, near.x + near.vx * t - ship.x);
+  const off = Math.atan2(Math.sin(aim - ship.angle), Math.cos(aim - ship.angle));
+  if (Math.abs(off) < Math.max(0.08, (near.r * 0.6) / near.d)) return 'fire';
+  return off < 0 ? 'left' : 'right';
+}
 
-  test('game renders core elements', async ({ page }) => {
-    const body = await page.textContent('body');
-    expect(body).toBeTruthy();
-
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click to start from title screen
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasRoot   = await page.locator('#root').count();
-    expect(hasCanvas + hasRoot).toBeGreaterThan(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    // Start the game
-    await page.click('body');
-    await page.waitForTimeout(400);
-
-    // Rapid key presses: rotate, thrust, shoot
-    for (let i = 0; i < 20; i++) {
-      const keys = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'Space'];
-      await page.keyboard.press(keys[i % 4]);
-      await page.waitForTimeout(30);
+defineGameSuite({
+  id: '2026-03-11',
+  // Desktop holds arrow keys and Space; a phone holds the matching screen zone.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const zone = { left: 0.15, fire: 0.5, right: 0.85 };
+    const key = { left: 'ArrowLeft', fire: 'Space', right: 'ArrowRight' };
+    let held = null;
+    const hold = async next => {
+      if (next === held) return;
+      if (mobile) {
+        if (held) await page.mouse.up();
+        if (next) {
+          await page.mouse.move(zone[next] * width, height * 0.75);
+          await page.mouse.down();
+        }
+      } else {
+        if (held) await page.keyboard.up(key[held]);
+        if (next) await page.keyboard.down(key[next]);
+      }
+      held = next;
+    };
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const s = await read(page);
+      if (s.phase !== 'playing') break;
+      await hold(decide(s));
+      await page.waitForTimeout(16);
     }
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-    await page.waitForTimeout(1000);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-
-    const canvas = await page.locator('canvas').count();
-    expect(canvas).toBeGreaterThan(0);
-
-    // Click to start (tap requires hasTouch context)
-    await page.click('body');
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    await page.waitForTimeout(500);
-
-    const storage = await page.evaluate(() =>
-      Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') ||
-        k.includes('voidStrike') || k.includes('high')
-      )
-    );
-
-    expect(storage.length).toBeGreaterThan(0);
-  });
+    await hold(null);
+  },
+  // Losing needs no input: rocks aimed at a drifting ship use up all three lives.
 });

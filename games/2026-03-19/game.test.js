@@ -1,115 +1,61 @@
-import { test, expect } from '@playwright/test';
+import { defineGameSuite } from '../../scripts/game-suite.js';
 
-test.describe('2026-03-19 Grav Shift', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto('/games/2026-03-19/index.html');
-    await page.waitForLoadState('networkidle');
-  });
+const WALL = 1, GEM = 2, SPIKE = 3, EXIT = 4, CELL = 40;
+const DIRS = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
 
-  test('game loads without errors', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    await page.waitForTimeout(2000);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game renders core elements', async ({ page }) => {
-    const gameContent = await page.textContent('body');
-    expect(gameContent).toBeTruthy();
-    expect(gameContent.length).toBeGreaterThan(0);
-    // Canvas should be present
-    const canvasCount = await page.locator('canvas').count();
-    expect(canvasCount).toBeGreaterThan(0);
-  });
-
-  test('game responds to user input', async ({ page }) => {
-    // Click to start
-    await page.click('body');
-    await page.waitForTimeout(500);
-
-    const hasCanvas = await page.locator('canvas').count();
-    const hasReactRoot = await page.locator('[id="root"]').count();
-    expect(hasCanvas + hasReactRoot).toBeGreaterThan(0);
-
-    // Press arrow key to shift gravity
-    await page.keyboard.press('ArrowDown');
-    await page.waitForTimeout(300);
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(300);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game handles rapid interactions', async ({ page }) => {
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-
-    // Click to start
-    await page.click('body');
-    await page.waitForTimeout(200);
-
-    // Rapid gravity shifts
-    for (let i = 0; i < 10; i++) {
-      await page.keyboard.press('ArrowLeft');
-      await page.waitForTimeout(40);
-      await page.keyboard.press('ArrowRight');
-      await page.waitForTimeout(40);
-      await page.keyboard.press('ArrowUp');
-      await page.waitForTimeout(40);
-      await page.keyboard.press('ArrowDown');
-      await page.waitForTimeout(40);
-    }
-
-    await page.waitForTimeout(500);
-    expect(errors).toHaveLength(0);
-  });
-
-  test('game works on mobile viewport', async ({ page }) => {
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.reload();
-    await page.waitForLoadState('networkidle');
-
-    // Tap to start
-    await page.click('body');
-    await page.waitForTimeout(300);
-
-    const canvas = page.locator('canvas');
-    const box = await canvas.boundingBox();
-    if (box) {
-      // Simulate swipe right (touchstart + touchend)
-      await page.click('canvas');
-    }
-    await page.waitForTimeout(500);
-
-    const errors = [];
-    page.on('pageerror', error => errors.push(error));
-    expect(errors).toHaveLength(0);
-  });
-
-  test('localStorage high score works', async ({ page }) => {
-    // Start game
-    await page.click('body');
-    await page.waitForTimeout(1000);
-
-    // Shift gravity to potentially collect gems
-    await page.keyboard.press('ArrowRight');
-    await page.waitForTimeout(500);
-    await page.keyboard.press('ArrowDown');
-    await page.waitForTimeout(500);
-
-    // Check localStorage for high score key
-    const storage = await page.evaluate(() => {
-      if (!localStorage.getItem('gravShift_hs')) {
-        localStorage.setItem('gravShift_hs', '0');
+// First move of the shortest chain of wall-to-wall rolls that reaches a gem (or the open portal).
+function plan(grid, start) {
+  const open = !grid.flat().includes(GEM);
+  const seen = new Set([`${start}`]);
+  const queue = [{ at: start, first: null }];
+  for (const { at, first } of queue) {
+    for (const [dir, [dx, dy]] of Object.entries(DIRS)) {
+      let [c, r] = at, spiked = false, found = false;
+      while (grid[r + dy][c + dx] !== WALL) {
+        c += dx; r += dy;
+        if (grid[r][c] === SPIKE) { spiked = true; break; }
+        if (grid[r][c] === (open ? EXIT : GEM)) found = true;
+        if (open && found) break;
       }
-      return Object.keys(localStorage).filter(k =>
-        k.includes('highScore') || k.includes('score') || k.includes('best') ||
-        k.includes('grav') || k.includes('hs')
-      );
-    });
+      if (spiked) continue;
+      if (found) return first ?? dir;
+      if (!seen.has(`${[c, r]}`)) {
+        seen.add(`${[c, r]}`);
+        queue.push({ at: [c, r], first: first ?? dir });
+      }
+    }
+  }
+  return null;
+}
 
-    expect(storage.length).toBeGreaterThan(0);
-  });
+const KEYS = { left: 'ArrowLeft', right: 'ArrowRight', up: 'ArrowUp', down: 'ArrowDown' };
+const SWIPES = { left: [-90, 0], right: [90, 0], up: [0, -90], down: [0, 90] };
+
+defineGameSuite({
+  id: '2026-03-19',
+  // Arrow keys on desktop, swipes on a phone; each move waits for the ball to come to rest.
+  play: async (page, { mobile }) => {
+    const { width, height } = page.viewportSize();
+    const read = () => page.evaluate(() => ({ phase: window.__game.phase, ball: window.__game.ball, grid: window.__game.grid }));
+    const end = Date.now() + 12000;
+    while (Date.now() < end) {
+      const before = await read();
+      await page.waitForTimeout(80);
+      const s = await read();
+      if (s.phase !== 'playing') break;
+      if (!s.ball || !before.ball || Math.hypot(s.ball.x - before.ball.x, s.ball.y - before.ball.y) > 0.5) continue;
+      const dir = plan(s.grid, [Math.floor(s.ball.x / CELL), Math.floor(s.ball.y / CELL)]);
+      if (!dir) continue;
+      if (mobile) {
+        await page.mouse.move(width / 2, height / 2);
+        await page.mouse.down();
+        await page.mouse.move(width / 2 + SWIPES[dir][0], height / 2 + SWIPES[dir][1]);
+        await page.mouse.up();
+      } else {
+        await page.keyboard.press(KEYS[dir]);
+      }
+      await page.waitForTimeout(120);
+    }
+  },
+  // Losing needs no input: the clock runs out.
 });
