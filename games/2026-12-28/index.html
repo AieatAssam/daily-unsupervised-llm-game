@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Beam Getaway</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@8.1.9/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05040d; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { width: 100%; height: 100%; }
+  .app {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center;
+    background: radial-gradient(circle at 50% 0%, #181232 0%, #0b0920 60%, #030208 100%);
+    overflow: hidden; color: #e4ecff;
+  }
+  .hud {
+    width: min(100vw - 16px, 400px);
+    display: flex; justify-content: space-around; gap: 6px;
+    padding-top: 8px; height: 50px; flex: none;
+  }
+  .hud-item { flex: 1; text-align: center; font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase; opacity: 0.8; }
+  .hud-value { display: block; font-size: 18px; font-weight: 800; margin-top: 2px; }
+  .score-val { color: #ffd84f; text-shadow: 0 0 10px #ffd84f; }
+  .round-val { color: #4fffd6; text-shadow: 0 0 10px #4fffd6; }
+  .best-val { color: #ff6cc4; text-shadow: 0 0 10px #ff6cc4; }
+  .frame {
+    position: relative;
+    height: min(calc(100vh - 124px), calc((100vw - 16px) * 1.5));
+    aspect-ratio: 2 / 3;
+    border-radius: 16px;
+    border: 1px solid rgba(79,168,255,0.28);
+    box-shadow: 0 0 30px rgba(142,79,255,0.18), inset 0 0 40px rgba(79,168,255,0.08);
+    overflow: hidden; touch-action: none;
+    background: #07061a;
+  }
+  canvas.game-canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+    touch-action: none; cursor: crosshair;
+  }
+  .panel {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px; padding: 20px;
+    background: rgba(5,4,13,0.72); text-align: center; z-index: 4;
+  }
+  .panel-kicker { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #4fa8ff; max-width: 90%; }
+  .panel h1 {
+    margin: 0; font-size: 34px; font-weight: 900; letter-spacing: 2px;
+    color: #ffd84f; text-shadow: 0 0 16px rgba(255,216,79,0.7);
+  }
+  .panel p { margin: 0; font-size: 15px; line-height: 1.45; max-width: 300px; color: #dfe8ff; }
+  .panel b { color: #4fffd6; }
+  .start-btn {
+    min-height: 52px; min-width: 200px; padding: 0 28px; margin-top: 8px;
+    border-radius: 12px; border: 1px solid rgba(255,216,79,0.7);
+    background: linear-gradient(135deg, rgba(255,216,79,0.35), rgba(255,108,196,0.25));
+    color: #fff6d6; font-size: 16px; font-weight: 800; letter-spacing: 2px; cursor: pointer;
+    box-shadow: 0 0 18px rgba(255,216,79,0.35);
+  }
+  .start-btn:active { transform: scale(0.96); }
+  .foot {
+    flex: none; height: 26px; margin-top: 6px; font-size: 12px; letter-spacing: 1px;
+    color: rgba(228,236,255,0.6); text-align: center; padding: 0 8px;
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useEffect, useRef, useState } = React;
+
+const DAY = '2026-12-28';
+const BEST_KEY = 'arcade.' + DAY + '.best';
+const W = 480, H = 720;
+const START = { x: 240, y: 668 };
+const EXIT = { x: 240, y: 56 };
+const EXIT_R = 26;
+const PLAN_TIME = 15;
+const BEAM_HALF = 0.22;
+const BEAM_RANGE = 190;
+const CLOSE_PAD = 0.07;
+const TAU = Math.PI * 2;
+
+const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
+const angDiff = (a, b) => {
+  let d = (a - b) % TAU;
+  if (d > Math.PI) d -= TAU;
+  if (d < -Math.PI) d += TAU;
+  return d;
+};
+const guardAngle = (g, t) => g.c + g.amp * Math.sin(g.omega * t);
+
+// Is point (x,y) inside guard g's beam at run time t?
+function beamAt(g, x, y, t) {
+  const d = dist(g.x, g.y, x, y);
+  if (d > g.range) return { hit: false, near: false };
+  const delta = Math.abs(angDiff(guardAngle(g, t), Math.atan2(y - g.y, x - g.x)));
+  return { hit: delta <= g.half, near: delta > g.half && delta <= g.half + CLOSE_PAD };
+}
+
+// One vault floor: guards (sweeping beams) and loot. Deterministic rules, random layout.
+function makeRound(n) {
+  const nGuards = Math.min(6, 2 + Math.floor((n - 1) / 2));
+  const omegaBase = Math.min(2.1, 0.8 + 0.12 * (n - 1));
+  const guards = [];
+  for (let tries = 0; guards.length < nGuards && tries < 800; tries++) {
+    const x = 50 + Math.random() * (W - 100);
+    const y = 150 + Math.random() * 400;
+    if (dist(x, y, START.x, START.y) < 230 || dist(x, y, EXIT.x, EXIT.y) < 150) continue;
+    if (guards.some(g => dist(g.x, g.y, x, y) < 130)) continue;
+    guards.push({
+      x, y,
+      c: Math.random() * TAU,
+      amp: 0.55 + Math.random() * 0.45,
+      omega: omegaBase * (0.85 + Math.random() * 0.3),
+      half: BEAM_HALF, range: BEAM_RANGE, near: false,
+    });
+  }
+  const coins = [];
+  const want = 9 + n;
+  for (let tries = 0; coins.length < want && tries < 2000; tries++) {
+    const x = 30 + Math.random() * (W - 60);
+    const y = 100 + Math.random() * 510;
+    if (dist(x, y, START.x, START.y) < 80 || dist(x, y, EXIT.x, EXIT.y) < 80) continue;
+    if (guards.some(g => dist(g.x, g.y, x, y) < 42)) continue;
+    if (coins.some(c => dist(c.x, c.y, x, y) < 40)) continue;
+    const nearest = guards.reduce((m, g) => Math.min(m, dist(g.x, g.y, x, y)), Infinity);
+    const risk = nearest < 120; // loot close to a sentinel: worth more, riskier to grab
+    coins.push({ x, y, value: risk ? 30 : 10, risk, taken: false });
+  }
+  return {
+    guards, coins,
+    budget: Math.max(620, 980 - 35 * (n - 1)), // ink for the getaway line
+    speed: Math.min(200, 110 + 8 * (n - 1)),   // thief run speed, px/s
+  };
+}
+
+function makeSprite(rgb) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const x = c.getContext('2d');
+  const grd = x.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.9)`);
+  grd.addColorStop(0.35, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.35)`);
+  grd.addColorStop(1, `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0)`);
+  x.fillStyle = grd;
+  x.fillRect(0, 0, 64, 64);
+  return c;
+}
+
+let actx = null;
+function ensureAudio() {
+  if (!actx) {
+    try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; }
+  }
+  if (actx && actx.state === 'suspended') actx.resume();
+}
+function tone(freq, dur, type, vol, slide) {
+  if (!actx) return;
+  const t = actx.currentTime;
+  const o = actx.createOscillator();
+  const g = actx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+const sfx = {
+  coin: () => tone(880, 0.12, 'sine', 0.07),
+  risk: () => tone(1320, 0.16, 'triangle', 0.08),
+  close: () => tone(660, 0.1, 'square', 0.025, 260),
+  release: () => tone(440, 0.12, 'sine', 0.05, 200),
+  caught: () => tone(240, 0.7, 'sawtooth', 0.09, -180),
+  alarm: () => tone(170, 0.6, 'square', 0.06, -60),
+  clear: () => [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => tone(f, 0.18, 'triangle', 0.07), i * 90)),
+};
+
+function App() {
+  const canvasRef = useRef(null);
+  const scoreRef = useRef(null);
+  const roundRef = useRef(null);
+  const bestRef = useRef(null);
+  const startRef = useRef(() => {});
+  const [screen, setScreen] = useState('menu');
+  const [over, setOver] = useState({ score: 0, best: 0, round: 1, reason: '' });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+
+    const sprites = {
+      gold: makeSprite([255, 216, 79]),
+      pink: makeSprite([255, 63, 164]),
+      green: makeSprite([125, 255, 106]),
+      white: makeSprite([255, 243, 196]),
+      cyan: makeSprite([79, 255, 214]),
+    };
+
+    let savedBest = parseInt(localStorage.getItem(BEST_KEY) || '0', 10) || 0;
+    const preview = makeRound(1);
+    const S = {
+      screen: 'menu', sub: 'plan', round: 1, score: 0, best: savedBest,
+      guards: preview.guards, coins: preview.coins, budget: preview.budget, speed: preview.speed,
+      planLeft: PLAN_TIME, stroke: null, route: null, run: null,
+      thief: { ...START }, trail: [], parts: [], texts: [],
+      msg: '', msgT: 0, shake: 0, flash: 0, deadT: 0, clearT: 0, deadReason: '',
+      closeStreak: 0, time: 0,
+    };
+    let shownScore = -1, shownRound = -1, shownBest = -1;
+
+    const publish = () => {
+      const phase = S.screen === 'playing' ? 'playing' : S.screen;
+      window.__game = {
+        phase,
+        score: S.score,
+        sub: S.screen === 'playing' ? S.sub : 'none',
+        round: S.round,
+        start: START,
+        exit: EXIT,
+        speed: S.speed,
+        budget: S.budget,
+        guards: S.guards.map(g => ({ x: g.x, y: g.y, c: g.c, amp: g.amp, omega: g.omega, half: g.half, range: g.range })),
+        coins: S.coins.map(c => ({ x: c.x, y: c.y, value: c.value, taken: c.taken })),
+      };
+    };
+    const showMsg = (text, secs) => { S.msg = text; S.msgT = secs; };
+    const burst = (x, y, rgb, n, speed) => {
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * TAU;
+        const v = speed * (0.4 + Math.random() * 0.8);
+        S.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 + Math.random() * 0.5, max: 1, rgb, r: 1.5 + Math.random() * 2.5 });
+      }
+    };
+    const floatText = (x, y, text, color) => S.texts.push({ x, y, text, color, life: 1.1 });
+    const addScore = n => {
+      S.score += n;
+      publish();
+    };
+
+    const beginRound = n => {
+      const r = makeRound(n);
+      S.round = n;
+      S.guards = r.guards; S.coins = r.coins; S.budget = r.budget; S.speed = r.speed;
+      S.sub = 'plan'; S.planLeft = PLAN_TIME;
+      S.thief = { ...START };
+      S.stroke = null; S.route = null; S.run = null; S.trail = [];
+      showMsg(n === 1 ? 'Draw the getaway line to the vault door' : 'Next vault: ' + r.guards.length + ' sentinels', 2.6);
+      publish();
+    };
+
+    const startGame = () => {
+      ensureAudio();
+      S.score = 0;
+      S.parts = []; S.texts = []; S.flash = 0; S.shake = 0;
+      S.screen = 'playing';
+      setScreen('playing');
+      beginRound(1);
+    };
+    startRef.current = startGame;
+
+    const caught = reason => {
+      S.sub = 'dead';
+      S.deadT = 1.0;
+      S.deadReason = reason;
+      S.shake = 16; S.flash = 0.6;
+      burst(S.thief.x, S.thief.y, [255, 216, 79], 40, 180);
+      burst(S.thief.x, S.thief.y, [255, 63, 164], 30, 140);
+      sfx.caught();
+      publish();
+    };
+
+    const gameOver = () => {
+      const best = Math.max(S.best, S.score);
+      S.best = best;
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {}
+      S.screen = 'over';
+      publish();
+      setOver({ score: S.score, best, round: S.round, reason: S.deadReason });
+      setScreen('over');
+    };
+
+    const toLogical = e => {
+      const r = canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+    };
+
+    const onDown = e => {
+      if (S.screen !== 'playing' || S.sub !== 'plan') return;
+      ensureAudio();
+      const p = toLogical(e);
+      if (dist(p.x, p.y, S.thief.x, S.thief.y) > 60) {
+        showMsg('Start your line at the thief', 1.2);
+        return;
+      }
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      S.route = null;
+      S.stroke = { pts: [{ x: S.thief.x, y: S.thief.y }], ink: 0, reached: false, full: false };
+    };
+    const onMove = e => {
+      const st = S.stroke;
+      if (!st || st.reached || S.sub !== 'plan') return;
+      const p = toLogical(e);
+      const last = st.pts[st.pts.length - 1];
+      const d = dist(p.x, p.y, last.x, last.y);
+      if (d < 3) return;
+      if (st.ink + d > S.budget) { st.full = true; return; }
+      st.full = false;
+      if (dist(p.x, p.y, EXIT.x, EXIT.y) < EXIT_R) {
+        st.ink += dist(last.x, last.y, EXIT.x, EXIT.y);
+        st.pts.push({ x: EXIT.x, y: EXIT.y });
+        st.reached = true;
+        return;
+      }
+      st.pts.push(p);
+      st.ink += d;
+    };
+    const onUp = () => {
+      const st = S.stroke;
+      if (!st) return;
+      if (st.reached && st.ink >= 60) {
+        startRun(st.pts);
+      } else {
+        S.stroke = null;
+        if (st.ink > 0) showMsg('The line must reach the vault door', 1.6);
+      }
+    };
+
+    const startRun = pts => {
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + dist(pts[i - 1].x, pts[i - 1].y, pts[i].x, pts[i].y));
+      S.route = { pts, cum, L: cum[cum.length - 1] };
+      S.run = { s: 0, t: 0, idx: 0 };
+      S.stroke = null;
+      S.sub = 'run';
+      S.closeStreak = 0;
+      S.trail = [];
+      S.thief = { x: pts[0].x, y: pts[0].y };
+      S.guards.forEach(g => { g.near = false; });
+      sfx.release();
+      publish();
+    };
+
+    const pointAt = (route, s, run) => {
+      const { pts, cum } = route;
+      while (run.idx < pts.length - 2 && cum[run.idx + 1] < s) run.idx++;
+      const a = pts[run.idx], b = pts[run.idx + 1];
+      const seg = (cum[run.idx + 1] - cum[run.idx]) || 1;
+      const k = Math.min(1, Math.max(0, (s - cum[run.idx]) / seg));
+      return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k };
+    };
+
+    const updateRun = dt => {
+      const run = S.run, route = S.route;
+      run.t += dt;
+      run.s = Math.min(route.L, run.s + S.speed * dt);
+      const p = pointAt(route, run.s, run);
+      S.thief = p;
+      S.trail.push({ x: p.x, y: p.y });
+      if (S.trail.length > 26) S.trail.shift();
+
+      for (const g of S.guards) {
+        const b = beamAt(g, p.x, p.y, run.t);
+        if (b.hit) { caught('CAUGHT IN A BEAM'); return; }
+        if (b.near && !g.near) {
+          S.closeStreak++;
+          const pts = 10 * Math.min(S.closeStreak, 5);
+          addScore(pts);
+          floatText(p.x, p.y - 14, 'CLOSE +' + pts, '#ff9ad6');
+          burst(p.x, p.y, [255, 63, 164], 8, 70);
+          sfx.close();
+        }
+        g.near = b.near;
+      }
+      for (const c of S.coins) {
+        if (c.taken || dist(p.x, p.y, c.x, c.y) > 16) continue;
+        c.taken = true;
+        addScore(c.value);
+        floatText(c.x, c.y - 10, '+' + c.value, c.risk ? '#ff6cc4' : '#ffd84f');
+        burst(c.x, c.y, c.risk ? [255, 108, 196] : [255, 216, 79], 14, 110);
+        if (c.risk) sfx.risk(); else sfx.coin();
+        publish();
+      }
+      if (run.s >= route.L) {
+        const bonus = 100 * S.round;
+        addScore(bonus);
+        S.sub = 'clear'; S.clearT = 1.8;
+        burst(EXIT.x, EXIT.y, [125, 255, 106], 60, 200);
+        showMsg('VAULT CRACKED  +' + bonus, 1.8);
+        sfx.clear();
+        publish();
+      }
+    };
+
+    const update = dt => {
+      S.time += dt;
+      for (const p of S.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.97; p.vy *= 0.97; p.life -= dt; }
+      S.parts = S.parts.filter(p => p.life > 0);
+      for (const t of S.texts) { t.y -= 34 * dt; t.life -= dt; }
+      S.texts = S.texts.filter(t => t.life > 0);
+      S.shake = Math.max(0, S.shake - 40 * dt);
+      S.flash = Math.max(0, S.flash - 1.5 * dt);
+      if (S.msgT > 0) S.msgT -= dt;
+      if (S.screen !== 'playing') return;
+
+      if (S.sub === 'plan') {
+        S.planLeft -= dt;
+        if (S.planLeft <= 0) {
+          S.sub = 'dead'; S.deadT = 1.2; S.deadReason = 'ALARM! NO ROUTE DRAWN';
+          sfx.alarm();
+          S.flash = 0.5;
+          publish();
+        }
+      } else if (S.sub === 'run') {
+        updateRun(dt);
+      } else if (S.sub === 'dead') {
+        S.deadT -= dt;
+        if (S.deadT <= 0) gameOver();
+      } else if (S.sub === 'clear') {
+        S.clearT -= dt;
+        if (S.clearT <= 0) { beginRound(S.round + 1); }
+      }
+    };
+
+    // ---- rendering ----
+    const drawWedge = (g, a1, a2, fill) => {
+      ctx.beginPath();
+      ctx.moveTo(g.x, g.y);
+      ctx.arc(g.x, g.y, g.range, a1, a2);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+    };
+    const glow = (sprite, x, y, size, alpha) => {
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size);
+      ctx.globalAlpha = 1;
+    };
+
+    const drawField = () => {
+      ctx.strokeStyle = 'rgba(120,140,255,0.07)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 0; x <= W; x += 40) { ctx.moveTo(x, 0); ctx.lineTo(x, H); }
+      for (let y = 0; y <= H; y += 40) { ctx.moveTo(0, y); ctx.lineTo(W, y); }
+      ctx.stroke();
+
+      // vault door
+      const pulse = Math.sin(S.time * 3) * 3;
+      glow(sprites.green, EXIT.x, EXIT.y, 110 + pulse * 3, 0.55);
+      ctx.strokeStyle = '#7dff6a';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(EXIT.x, EXIT.y, EXIT_R + pulse * 0.4, 0, TAU);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(125,255,106,0.85)';
+      ctx.font = 'bold 11px Segoe UI, Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('VAULT', EXIT.x, EXIT.y + EXIT_R + 14);
+
+      // start marker
+      if (S.sub === 'plan' && S.screen === 'playing') {
+        const r = 22 + Math.sin(S.time * 5) * 4;
+        ctx.strokeStyle = 'rgba(255,216,79,0.7)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(START.x, START.y, r, 0, TAU);
+        ctx.stroke();
+      }
+
+      // beams
+      ctx.globalCompositeOperation = 'lighter';
+      for (const g of S.guards) {
+        if (S.sub === 'plan' || S.screen !== 'playing') {
+          // telegraph: the whole sweep the beam will cover this run
+          drawWedge(g, g.c - g.amp - g.half, g.c + g.amp + g.half, 'rgba(255,63,164,0.05)');
+        }
+        const ang = S.sub === 'run' || S.sub === 'clear' || S.sub === 'dead' ? guardAngle(g, S.run ? S.run.t : 0) : g.c;
+        drawWedge(g, ang - g.half, ang + g.half, 'rgba(255,63,164,0.2)');
+        ctx.strokeStyle = 'rgba(255,120,190,0.7)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(g.x + Math.cos(ang - g.half) * g.range, g.y + Math.sin(ang - g.half) * g.range);
+        ctx.lineTo(g.x, g.y);
+        ctx.lineTo(g.x + Math.cos(ang + g.half) * g.range, g.y + Math.sin(ang + g.half) * g.range);
+        ctx.stroke();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      for (const g of S.guards) {
+        glow(sprites.pink, g.x, g.y, 40, 0.8);
+        ctx.fillStyle = '#ffd6ec';
+        ctx.beginPath();
+        ctx.arc(g.x, g.y, 5, 0, TAU);
+        ctx.fill();
+      }
+
+      // loot
+      ctx.globalCompositeOperation = 'lighter';
+      S.coins.forEach((c, i) => {
+        if (c.taken) return;
+        const y = c.y + Math.sin(S.time * 4 + i) * 1.5;
+        glow(c.risk ? sprites.pink : sprites.gold, c.x, y, c.risk ? 34 : 28, 0.9);
+      });
+      ctx.globalCompositeOperation = 'source-over';
+      S.coins.forEach(c => {
+        if (c.taken) return;
+        ctx.fillStyle = c.risk ? '#ff9ad6' : '#ffd84f';
+        ctx.beginPath();
+        ctx.arc(c.x, c.y + Math.sin(S.time * 4 + S.coins.indexOf(c)) * 1.5, c.risk ? 5 : 4.5, 0, TAU);
+        ctx.fill();
+      });
+    };
+
+    const drawRoute = () => {
+      const pts = S.stroke ? S.stroke.pts : (S.route ? S.route.pts : null);
+      if (!pts || pts.length < 2) return;
+      const full = S.stroke && S.stroke.full;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const alphaBase = S.route ? 0.3 : 1;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.strokeStyle = full ? `rgba(255,216,79,${0.2 * alphaBase})` : `rgba(79,255,214,${0.2 * alphaBase})`;
+      ctx.lineWidth = 10;
+      ctx.stroke();
+      ctx.strokeStyle = full ? `rgba(255,216,79,${0.95 * alphaBase})` : `rgba(79,255,214,${0.95 * alphaBase})`;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    };
+
+    const drawThief = () => {
+      if (S.sub === 'dead') return;
+      const tr = S.trail;
+      for (let i = 1; i < tr.length; i++) {
+        ctx.strokeStyle = `rgba(255,216,79,${(i / tr.length) * 0.6})`;
+        ctx.lineWidth = 3 * (i / tr.length) + 1;
+        ctx.beginPath();
+        ctx.moveTo(tr[i - 1].x, tr[i - 1].y);
+        ctx.lineTo(tr[i].x, tr[i].y);
+        ctx.stroke();
+      }
+      ctx.globalCompositeOperation = 'lighter';
+      glow(sprites.gold, S.thief.x, S.thief.y, 46, 0.9);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#fff3c4';
+      ctx.beginPath();
+      ctx.arc(S.thief.x, S.thief.y, 6.5, 0, TAU);
+      ctx.fill();
+      if (S.sub === 'plan' && !S.stroke) {
+        const r = 14 + ((S.time * 40) % 26);
+        ctx.strokeStyle = `rgba(79,255,214,${0.7 - (r - 14) / 40})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(S.thief.x, S.thief.y, r, 0, TAU);
+        ctx.stroke();
+      }
+    };
+
+    const drawParts = () => {
+      ctx.globalCompositeOperation = 'lighter';
+      for (const p of S.parts) {
+        ctx.fillStyle = `rgba(${p.rgb[0]},${p.rgb[1]},${p.rgb[2]},${Math.max(0, p.life) * 1.2})`;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, TAU);
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.font = 'bold 14px Segoe UI, Arial';
+      ctx.textAlign = 'center';
+      for (const t of S.texts) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, t.life * 1.5));
+        ctx.fillStyle = t.color;
+        ctx.fillText(t.text, t.x, t.y);
+      }
+      ctx.globalAlpha = 1;
+    };
+
+    const drawHud = () => {
+      if (S.screen !== 'playing') return;
+      if (S.sub === 'plan') {
+        const f = Math.max(0, S.planLeft / PLAN_TIME);
+        ctx.fillStyle = 'rgba(255,255,255,0.08)';
+        ctx.fillRect(12, 10, W - 24, 5);
+        ctx.fillStyle = S.planLeft < 5 ? '#ff5577' : '#4fa8ff';
+        ctx.fillRect(12, 10, (W - 24) * f, 5);
+        ctx.fillStyle = 'rgba(228,236,255,0.8)';
+        ctx.font = 'bold 11px Segoe UI, Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText('DRAW FROM THE THIEF · LET GO TO RUN', W / 2, 30);
+      }
+      const remain = S.sub === 'plan' && S.stroke ? S.budget - S.stroke.ink : S.budget;
+      const f = Math.max(0, remain / S.budget);
+      ctx.fillStyle = 'rgba(228,236,255,0.8)';
+      ctx.font = 'bold 10px Segoe UI, Arial';
+      ctx.textAlign = 'left';
+      ctx.fillText('INK', 12, H - 14);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(44, H - 20, W - 56, 7);
+      ctx.fillStyle = f < 0.15 ? '#ff5577' : '#4fffd6';
+      ctx.fillRect(44, H - 20, (W - 56) * f, 7);
+      if (S.msgT > 0 && S.msg) {
+        ctx.globalAlpha = Math.min(1, S.msgT * 2);
+        ctx.font = 'bold 15px Segoe UI, Arial';
+        ctx.textAlign = 'center';
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(5,4,13,0.9)';
+        ctx.strokeText(S.msg, W / 2, H * 0.42);
+        ctx.fillStyle = '#ffd84f';
+        ctx.fillText(S.msg, W / 2, H * 0.42);
+        ctx.globalAlpha = 1;
+      }
+    };
+
+    const draw = () => {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.save();
+      if (S.shake > 0) ctx.translate((Math.random() - 0.5) * S.shake, (Math.random() - 0.5) * S.shake);
+      const bg = ctx.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, '#0d0a22');
+      bg.addColorStop(1, '#060512');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-20, -20, W + 40, H + 40);
+      drawField();
+      drawRoute();
+      drawThief();
+      drawParts();
+      drawHud();
+      if (S.flash > 0) {
+        ctx.fillStyle = `rgba(255,40,90,${S.flash * 0.45})`;
+        ctx.fillRect(-20, -20, W + 40, H + 40);
+      }
+      ctx.restore();
+    };
+
+    const syncHud = () => {
+      if (S.score !== shownScore && scoreRef.current) { scoreRef.current.textContent = S.score; shownScore = S.score; }
+      if (S.round !== shownRound && roundRef.current) { roundRef.current.textContent = S.round; shownRound = S.round; }
+      if (S.best !== shownBest && bestRef.current) { bestRef.current.textContent = S.best; shownBest = S.best; }
+    };
+
+    // ---- input ----
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+
+    // ---- loop ----
+    let raf = 0;
+    let last = performance.now();
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      update(dt);
+      draw();
+      syncHud();
+      raf = requestAnimationFrame(frame);
+    };
+    publish();
+    syncHud();
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
+
+  const playing = screen === 'playing';
+  return (
+    <div className="app">
+      <div className="hud">
+        <div className="hud-item">Score<span className="hud-value score-val" ref={scoreRef}>0</span></div>
+        <div className="hud-item">Round<span className="hud-value round-val" ref={roundRef}>1</span></div>
+        <div className="hud-item">Best<span className="hud-value best-val" ref={bestRef}>0</span></div>
+      </div>
+      <div className="frame">
+        <canvas ref={canvasRef} data-testid="game-canvas" className="game-canvas" width={W} height={H} />
+        {!playing && (
+          <div className="panel">
+            <div className="panel-kicker">{screen === 'over' ? 'Alarm tripped' : 'Vault heist · ' + DAY}</div>
+            <h1>{screen === 'over' ? 'BUSTED' : 'BEAM GETAWAY'}</h1>
+            {screen === 'menu' ? (
+              <p>Draw the getaway line from the thief to the vault door, then let go. Stay out of the pink beams.</p>
+            ) : (
+              <>
+                <p>{over.reason}</p>
+                <p>Score <b>{over.score}</b> · Best <b>{over.best}</b></p>
+                <p>Reached vault round <b>{over.round}</b></p>
+              </>
+            )}
+            <button data-testid="start-btn" className="start-btn" onClick={() => startRef.current()}>
+              {screen === 'over' ? 'RUN AGAIN' : 'START'}
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="foot">{playing ? 'Draw from the thief · release to run' : 'Plan the route, then watch it run'}</div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
