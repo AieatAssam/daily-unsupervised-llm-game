@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Tumbler Heist</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@8.1.9/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05040d; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { width: 100%; height: 100%; }
+  .app {
+    width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center;
+    position: relative; overflow: hidden;
+    background: radial-gradient(circle at 50% 10%, #13203a 0%, #0a0e20 60%, #040308 100%);
+  }
+  .app::before {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(120deg, rgba(79,168,255,0.07), rgba(255,108,196,0.08), rgba(79,255,214,0.06));
+    background-size: 400% 400%;
+    animation: drift 20s ease-in-out infinite;
+  }
+  @keyframes drift {
+    0% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+  }
+  .stage { position: relative; width: min(100%, 360px); }
+  canvas {
+    display: block; width: 100%; height: auto; aspect-ratio: 360 / 600;
+    border-radius: 10px; touch-action: none;
+    box-shadow: 0 0 26px rgba(79,168,255,0.25);
+  }
+  .overlay {
+    position: absolute; inset: 0; border-radius: 10px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 18px; text-align: center;
+    background: rgba(4,3,12,0.62); color: #e4ecff;
+  }
+  .title {
+    font-size: 30px; font-weight: 800; letter-spacing: 3px;
+    color: #4fffd6; text-shadow: 0 0 14px rgba(79,255,214,0.8);
+  }
+  .hint { font-size: 15px; line-height: 1.45; max-width: 280px; opacity: 0.9; }
+  .reason { font-size: 18px; font-weight: 700; letter-spacing: 2px; color: #ff6cc4; text-shadow: 0 0 10px rgba(255,108,196,0.8); }
+  .final { font-size: 16px; opacity: 0.9; }
+  .final b { font-size: 22px; color: #fff; }
+  .btn {
+    min-width: 200px; min-height: 56px; border: none; border-radius: 28px;
+    font-size: 18px; font-weight: 800; letter-spacing: 1px; color: #05040d; cursor: pointer;
+    background: linear-gradient(120deg, #4fa8ff, #4fffd6);
+    box-shadow: 0 0 18px rgba(79,255,214,0.6);
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Playfield is 360 x 600 logical px; the HUD band sits on top (y < TOP).
+const W = 360, H = 600, TOP = 84;
+const THIEF = { x: 180, y: 556 };
+const R_PICK = 4, R_TUMBLER = 15, R_GUARD = 13;
+const PICK_SPEED = 640;      // logical px / s
+const STEP = 2;              // trace resolution (logical px)
+const MAX_BOUNCES = 2;
+const MAX_TRAVEL = 1500;
+const DAY = '2026-12-29';
+const BEST_KEY = `arcade.${DAY}.best`;
+const WORDS = {
+  4: ['SAFE', 'GOLD', 'CODE', 'KEYS', 'BANK'],
+  5: ['VAULT', 'CROWN', 'CLOAK', 'LOCKS', 'PEARL'],
+  6: ['SILVER', 'BOUNTY', 'GARNET'],
+};
+const ALPHA = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pickOne = arr => arr[Math.floor(Math.random() * arr.length)];
+const shuffle = arr => {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+};
+const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
+
+// Pick flight, shared by the live throw and the aim preview. The world is
+// frozen while a pick is in flight, so the preview is exact.
+function traceShot(G, ux, uy) {
+  let x = THIEF.x, y = THIEF.y - 14, vx = ux, vy = uy, travel = 0, bounces = 0;
+  const pts = [{ x, y }];
+  const done = (end, ref) => ({ pts, end, ref, bounces });
+  const lo = R_PICK, hi = W - R_PICK, top = TOP + R_PICK;
+  while (travel < MAX_TRAVEL) {
+    const px = x, py = y;
+    x += vx * STEP; y += vy * STEP; travel += STEP;
+    if (y > H + 20) return done('miss', null);
+    if (x < lo || x > hi || y < top) {
+      if (bounces >= MAX_BOUNCES) return done('miss', null);
+      bounces++;
+      if (x < lo) { x = 2 * lo - x; vx = Math.abs(vx); }
+      else if (x > hi) { x = 2 * hi - x; vx = -Math.abs(vx); }
+      if (y < top) { y = 2 * top - y; vy = Math.abs(vy); }
+    }
+    for (const p of G.pillars) {
+      if (x > p.x - R_PICK && x < p.x + p.w + R_PICK && y > p.y - R_PICK && y < p.y + p.h + R_PICK) {
+        if (bounces >= MAX_BOUNCES) return done('miss', null);
+        bounces++;
+        if (px <= p.x - R_PICK) { x = 2 * (p.x - R_PICK) - x; vx = -Math.abs(vx); }
+        else if (px >= p.x + p.w + R_PICK) { x = 2 * (p.x + p.w + R_PICK) - x; vx = Math.abs(vx); }
+        else if (py <= p.y - R_PICK) { y = 2 * (p.y - R_PICK) - y; vy = -Math.abs(vy); }
+        else { y = 2 * (p.y + p.h + R_PICK) - y; vy = Math.abs(vy); }
+        break;
+      }
+    }
+    pts.push({ x, y });
+    for (const g of G.guards) if (dist(x, y, g.x, g.y) < R_GUARD + R_PICK) return done('guard', g);
+    for (const t of G.tumblers) if (!t.dead && dist(x, y, t.x, t.y) < R_TUMBLER + R_PICK) return done('tumbler', t);
+  }
+  return done('miss', null);
+}
+
+// Lay out one round. Every word letter is reachable from the thief with at
+// most MAX_BOUNCES bounces, so a round is always solvable.
+function layoutRound(G) {
+  const r = G.round;
+  const len = r === 1 ? 4 : r === 2 ? 5 : 6;
+  const word = pickOne(WORDS[len]);
+  const decoyPool = ALPHA.split('').filter(c => !word.includes(c));
+  const decoyCount = Math.min(3 + r, 9);
+  const letters = [...word];
+  for (let i = 0; i < decoyCount; i++) letters.push(pickOne(decoyPool));
+
+  const nP = Math.min(r - 1, 3), nG = Math.min(r - 1, 2);
+  const guardRows = [205, 300];
+  let layout = null;
+  for (let attempt = 0; attempt < 60 && !layout; attempt++) {
+    const pillars = [];
+    for (let i = 0, tries = 0; i < nP && tries < 80; tries++) {
+      const p = { x: rand(40, W - 70), y: rand(TOP + 80, 420), w: 26, h: rand(60, 84) };
+      const clash = pillars.some(q => p.x < q.x + q.w + 34 && p.x + p.w + 34 > q.x && p.y < q.y + q.h + 34 && p.y + p.h + 34 > q.y);
+      if (!clash && dist(p.x + p.w / 2, p.y + p.h / 2, THIEF.x, THIEF.y) > 110) { pillars.push(p); i++; }
+    }
+    const guards = [];
+    for (let i = 0; i < nG; i++) {
+      guards.push({ x: rand(60, 300), y: guardRows[i], minX: 40, maxX: W - 40, dir: Math.random() < 0.5 ? -1 : 1 });
+    }
+    const tumblers = [];
+    let ok = true;
+    for (const letter of shuffle([...letters])) {
+      let spot = null;
+      for (let tries = 0; tries < 300 && !spot; tries++) {
+        const x = rand(30, W - 30), y = rand(TOP + 50, 430);
+        const hitsT = tumblers.some(t => dist(x, y, t.x, t.y) < 46);
+        const hitsP = pillars.some(p => x > p.x - 28 && x < p.x + p.w + 28 && y > p.y - 28 && y < p.y + p.h + 28);
+        const hitsG = guards.some(g => Math.abs(y - g.y) < 30);
+        if (!hitsT && !hitsP && !hitsG) spot = { x, y };
+      }
+      if (!spot) { ok = false; break; }
+      tumblers.push({ ...spot, letter, dead: false });
+    }
+    if (!ok) continue;
+    G.pillars = pillars; G.guards = guards; G.tumblers = tumblers;
+    const reachable = word.split('').every(L => {
+      const target = tumblers.find(t => t.letter === L);
+      for (let i = 0; i <= 240; i++) {
+        const a = (-10 - 160 * (i / 240)) * Math.PI / 180;
+        const res = traceShot(G, Math.cos(a), Math.sin(a));
+        if (res.end === 'tumbler' && res.ref === target) return true;
+      }
+      return false;
+    });
+    if (reachable) layout = true;
+  }
+  G.word = word;
+  G.idx = 0;
+  G.rate = Math.min(0.10, 0.05 + 0.006 * (r - 1));
+  G.guardStep = Math.min(36, 22 + 3 * (r - 1));
+  G.busy = false;
+}
+
+function stepWorld(G) {
+  for (const g of G.guards) {
+    g.x += g.dir * G.guardStep;
+    if (g.x <= g.minX) { g.x = g.minX; g.dir = 1; }
+    if (g.x >= g.maxX) { g.x = g.maxX; g.dir = -1; }
+  }
+}
+
+function createGame(canvas, setUi) {
+  const ctx = canvas.getContext('2d');
+  let dpr = Math.min(2, window.devicePixelRatio || 1);
+  let actx = null, rafId = 0, last = 0;
+
+  const readBest = () => { try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; } };
+  const G = {
+    phase: 'menu', score: 0, best: readBest(), lives: 3, round: 1, word: '', idx: 0,
+    alarm: 0, rate: 0.05, guardStep: 22, combo: 0, busy: false, clearT: 0,
+    flash: 0, shake: 0, t: 0,
+    pillars: [], guards: [], tumblers: [],
+    pick: null, aim: null, preview: null,
+    parts: [], pops: [],
+  };
+
+  // Pre-rendered background so the frame loop does not repaint the grid.
+  const bg = document.createElement('canvas');
+  bg.width = W * dpr; bg.height = H * dpr;
+  {
+    const b = bg.getContext('2d');
+    b.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const grd = b.createLinearGradient(0, 0, 0, H);
+    grd.addColorStop(0, '#0b1230'); grd.addColorStop(1, '#070413');
+    b.fillStyle = grd; b.fillRect(0, 0, W, H);
+    b.strokeStyle = 'rgba(79,168,255,0.07)'; b.lineWidth = 1;
+    for (let x = 0; x <= W; x += 36) { b.beginPath(); b.moveTo(x, 0); b.lineTo(x, H); b.stroke(); }
+    for (let y = 0; y <= H; y += 36) { b.beginPath(); b.moveTo(0, y); b.lineTo(W, y); b.stroke(); }
+    // vault door glow at the bottom edge
+    const dg = b.createRadialGradient(W / 2, H + 40, 10, W / 2, H + 40, 240);
+    dg.addColorStop(0, 'rgba(255,216,77,0.22)'); dg.addColorStop(1, 'rgba(255,216,77,0)');
+    b.fillStyle = dg; b.fillRect(0, 0, W, H);
+  }
+
+  const ensureAudio = () => {
+    if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; } }
+    if (actx && actx.state === 'suspended') actx.resume();
+  };
+  const tone = (freq, dur, type = 'sine', vol = 0.06, slide = 0) => {
+    if (!actx) return;
+    const t = actx.currentTime;
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(actx.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  };
+
+  const burst = (x, y, color, n, speed) => {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = speed * (0.3 + Math.random() * 0.7);
+      G.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.5 + Math.random() * 0.4, max: 0.9, color, size: 1.5 + Math.random() * 2 });
+    }
+  };
+  const popup = (text, x, y, color) => G.pops.push({ text, x, y, color, life: 0.9, max: 0.9 });
+
+  const setPhase = (phase, extra = {}) => setUi({ phase, score: G.score, best: G.best, reason: '', ...extra });
+
+  function start() {
+    ensureAudio();
+    G.best = readBest();
+    G.phase = 'playing'; G.score = 0; G.lives = 3; G.round = 1; G.alarm = 0; G.combo = 0;
+    G.pick = null; G.aim = null; G.preview = null; G.parts = []; G.pops = []; G.shake = 0; G.flash = 0;
+    layoutRound(G);
+    setPhase('playing');
+    tone(660, 0.15, 'triangle', 0.05, 220);
+  }
+
+  function gameOver(reason) {
+    G.phase = 'over'; G.pick = null; G.aim = null; G.preview = null;
+    if (G.score > G.best) G.best = G.score;
+    try { localStorage.setItem(BEST_KEY, String(G.best)); } catch (e) { /* storage blocked */ }
+    tone(220, 0.6, 'sawtooth', 0.07, -160);
+    setPhase('over', { reason });
+  }
+
+  function resolvePick() {
+    const res = G.pick.res;
+    G.pick = null;
+    const at = res.pts[res.pts.length - 1];
+    if (res.end === 'tumbler') {
+      const t = res.ref;
+      t.dead = true;
+      if (t.letter === G.word[G.idx]) {
+        G.combo++;
+        const mult = 1 + Math.min(G.combo - 1, 7) * 0.25;
+        const pts = Math.round((100 + 60 * res.bounces) * mult);
+        G.score += pts;
+        G.idx++;
+        G.alarm = Math.max(0, G.alarm - 0.10);
+        burst(at.x, at.y, '#ffd84d', 26, 220);
+        popup(res.bounces ? `+${pts} BANK!` : `+${pts}`, at.x, at.y, '#ffd84d');
+        tone(880, 0.12, 'triangle', 0.06); tone(1320, 0.18, 'sine', 0.04);
+        if (G.idx >= G.word.length) {
+          const bonus = 250 * G.round;
+          G.score += bonus;
+          G.busy = true; G.clearT = 1.8; G.flash = 0.7;
+          popup(`VAULT OPEN +${bonus}`, W / 2, H / 2, '#4fffd6');
+          [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.2, 'triangle', 0.05), i * 90));
+        }
+      } else {
+        G.lives--;
+        G.combo = 0;
+        G.alarm = Math.min(1, G.alarm + 0.14);
+        G.shake = 9;
+        burst(at.x, at.y, '#ff4d7a', 30, 260);
+        popup('WRONG', at.x, at.y, '#ff4d7a');
+        tone(160, 0.3, 'sawtooth', 0.07, -80);
+        if (G.lives <= 0) return gameOver('CAUGHT');
+      }
+    } else if (res.end === 'guard') {
+      G.alarm = Math.min(1, G.alarm + 0.02);
+      burst(at.x, at.y, '#ffaa55', 12, 140);
+      popup('CLANK', at.x, at.y, '#ffaa55');
+      tone(300, 0.08, 'square', 0.04);
+    } else {
+      G.combo = 0;
+      G.alarm = Math.min(1, G.alarm + 0.04);
+      burst(at.x, at.y, '#8fa8ff', 6, 80);
+      tone(200, 0.1, 'sine', 0.03, -60);
+    }
+    if (!G.busy) stepWorld(G);
+  }
+
+  function update(dt) {
+    G.t += dt;
+    G.shake *= Math.pow(0.001, dt);
+    G.flash *= Math.pow(0.02, dt);
+    for (const p of G.parts) {
+      p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vx *= Math.pow(0.1, dt); p.vy *= Math.pow(0.1, dt);
+    }
+    G.parts = G.parts.filter(p => p.life > 0);
+    for (const p of G.pops) { p.life -= dt; p.y -= 34 * dt; }
+    G.pops = G.pops.filter(p => p.life > 0);
+
+    if (G.phase !== 'playing') return;
+    if (G.busy) {
+      G.clearT -= dt;
+      if (G.clearT <= 0) { G.round++; layoutRound(G); }
+    } else {
+      G.alarm += G.rate * dt;
+      if (G.alarm >= 1) { G.alarm = 1; gameOver('ALARM TRIPPED'); return; }
+    }
+    if (G.pick) {
+      G.pick.d += PICK_SPEED * dt;
+      const n = G.pick.res.pts.length - 1;
+      const i = Math.floor(G.pick.d / STEP);
+      if (i >= n) resolvePick();
+      else G.pick.i = i;
+    }
+  }
+
+  // Aim: drag from the thief; the vector from the thief to the pointer is the shot.
+  function aimDir() {
+    if (!G.aim) return null;
+    const dx = G.aim.x - THIEF.x, dy = G.aim.y - THIEF.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 28 || dy / len > -0.17) return null;
+    return { x: dx / len, y: dy / len };
+  }
+
+  const toLogical = e => {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
+  };
+  const onDown = e => {
+    ensureAudio();
+    if (G.phase !== 'playing' || G.busy || G.pick) return;
+    G.aim = toLogical(e);
+    G.preview = null;
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  };
+  const onMove = e => {
+    if (!G.aim) return;
+    G.aim = toLogical(e);
+    const d = aimDir();
+    G.preview = d ? traceShot(G, d.x, d.y) : null;
+  };
+  const onUp = () => {
+    if (!G.aim) return;
+    const d = aimDir();
+    G.aim = null;
+    G.preview = null;
+    if (!d || G.phase !== 'playing' || G.busy || G.pick) return;
+    G.pick = { res: traceShot(G, d.x, d.y), d: 0, i: 0 };
+    tone(520, 0.12, 'triangle', 0.05, 300);
+  };
+  const onCancel = () => { G.aim = null; G.preview = null; };
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onCancel);
+
+  function drawHUD() {
+    ctx.fillStyle = 'rgba(5,4,13,0.9)';
+    ctx.fillRect(0, 0, W, TOP);
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 10px Segoe UI, Arial';
+    ctx.fillStyle = '#8fa8c8';
+    ctx.fillText('SCORE', 12, 14);
+    ctx.font = 'bold 20px Segoe UI, Arial';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(String(G.score), 12, 34);
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 10px Segoe UI, Arial';
+    ctx.fillStyle = '#8fa8c8';
+    ctx.fillText('BEST', W - 12, 14);
+    ctx.font = 'bold 20px Segoe UI, Arial';
+    ctx.fillStyle = '#ffd84d';
+    ctx.fillText(String(Math.max(G.best, G.score)), W - 12, 34);
+    // lives
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 10px Segoe UI, Arial';
+    ctx.fillStyle = '#8fa8c8';
+    ctx.fillText(`VAULT ${G.round}`, W / 2, 14);
+    for (let i = 0; i < 3; i++) {
+      const alive = i < G.lives;
+      ctx.beginPath();
+      ctx.arc(W / 2 - 22 + i * 22, 26, 6, 0, Math.PI * 2);
+      ctx.fillStyle = alive ? '#ff6cc4' : 'rgba(255,108,196,0.15)';
+      ctx.shadowColor = '#ff6cc4'; ctx.shadowBlur = alive ? 8 : 0;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+    // word slots
+    const n = G.word.length, bw = 24, gap = 6;
+    const x0 = (W - (n * bw + (n - 1) * gap)) / 2;
+    for (let i = 0; i < n; i++) {
+      const x = x0 + i * (bw + gap), y = 42, next = i === G.idx && !G.busy;
+      ctx.fillStyle = i < G.idx ? 'rgba(79,255,214,0.2)' : 'rgba(255,255,255,0.04)';
+      ctx.fillRect(x, y, bw, 24);
+      ctx.strokeStyle = next ? '#ffd84d' : i < G.idx ? '#4fffd6' : 'rgba(143,168,200,0.45)';
+      ctx.lineWidth = next ? 2 : 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, bw - 1, 23);
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 16px Segoe UI, Arial';
+      ctx.fillStyle = i < G.idx ? '#4fffd6' : next ? '#ffd84d' : 'rgba(228,236,255,0.6)';
+      ctx.fillText(i < G.idx ? G.word[i] : G.word[i], x + bw / 2, y + 17);
+    }
+    // alarm bar
+    const a = G.alarm;
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fillRect(0, TOP - 6, W, 6);
+    ctx.fillStyle = a < 0.5 ? '#4fffd6' : a < 0.8 ? '#ffd84d' : '#ff4d7a';
+    ctx.fillRect(0, TOP - 6, W * a, 6);
+  }
+
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#05040d';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save();
+    if (G.shake > 0.3) ctx.translate(rand(-G.shake, G.shake), rand(-G.shake, G.shake));
+    ctx.drawImage(bg, 0, 0, W, H);
+
+    // walls
+    ctx.strokeStyle = 'rgba(79,168,255,0.8)'; ctx.lineWidth = 2;
+    ctx.strokeRect(1, TOP + 1, W - 2, H - TOP - 2);
+
+    // pillars
+    for (const p of G.pillars) {
+      ctx.fillStyle = '#0d1a36';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.strokeStyle = 'rgba(79,168,255,0.35)'; ctx.lineWidth = 6;
+      ctx.strokeRect(p.x, p.y, p.w, p.h);
+      ctx.strokeStyle = '#4fa8ff'; ctx.lineWidth = 1.5;
+      ctx.strokeRect(p.x, p.y, p.w, p.h);
+    }
+
+    // tumblers
+    const nextL = G.word[G.idx];
+    for (const t of G.tumblers) {
+      if (t.dead) continue;
+      const isNext = !G.busy && t.letter === nextL;
+      const isDecoy = !G.word.includes(t.letter);
+      const col = isNext ? '#ffd84d' : isDecoy ? '#ff5fd2' : '#4fd8ff';
+      if (isNext) {
+        const pulse = 1 + 0.12 * Math.sin(G.t * 7);
+        ctx.beginPath(); ctx.arc(t.x, t.y, (R_TUMBLER + 7) * pulse, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,216,77,0.5)'; ctx.lineWidth = 3; ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(t.x, t.y, R_TUMBLER, 0, Math.PI * 2);
+      ctx.fillStyle = '#0a0f22'; ctx.fill();
+      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = col;
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 15px Segoe UI, Arial';
+      ctx.fillText(t.letter, t.x, t.y + 5.5);
+    }
+
+    // guards
+    for (const g of G.guards) {
+      const grd = ctx.createRadialGradient(g.x, g.y, 2, g.x, g.y, R_GUARD + 6);
+      grd.addColorStop(0, '#ffb0a0'); grd.addColorStop(0.5, 'rgba(255,70,70,0.7)'); grd.addColorStop(1, 'rgba(255,70,70,0)');
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.arc(g.x, g.y, R_GUARD + 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ff3b3b';
+      ctx.beginPath(); ctx.arc(g.x, g.y, R_GUARD, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#05040d';
+      ctx.beginPath(); ctx.moveTo(g.x + g.dir * 9, g.y); ctx.lineTo(g.x - g.dir * 4, g.y - 5); ctx.lineTo(g.x - g.dir * 4, g.y + 5); ctx.fill();
+    }
+
+    // aim preview: colour says what the shot would hit
+    if (G.aim) {
+      ctx.beginPath(); ctx.moveTo(THIEF.x, THIEF.y); ctx.lineTo(G.aim.x, G.aim.y);
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    if (G.aim && G.preview) {
+      const p = G.preview;
+      const col = p.end === 'tumbler'
+        ? (p.ref.letter === nextL ? '#7dffb0' : '#ff5c8a')
+        : p.end === 'guard' ? '#ffaa55' : 'rgba(143,168,255,0.85)';
+      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.setLineDash([3, 6]);
+      ctx.beginPath();
+      p.pts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const end = p.pts[p.pts.length - 1];
+      ctx.beginPath(); ctx.arc(end.x, end.y, 5, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+    }
+
+    // pick in flight
+    if (G.pick) {
+      const pts = G.pick.res.pts;
+      const i = Math.min(G.pick.i, pts.length - 1);
+      ctx.beginPath();
+      for (let k = Math.max(0, i - 12); k <= i; k++) (k === Math.max(0, i - 12) ? ctx.moveTo(pts[k].x, pts[k].y) : ctx.lineTo(pts[k].x, pts[k].y));
+      ctx.strokeStyle = 'rgba(79,255,214,0.5)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.shadowColor = '#4fffd6'; ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, R_PICK + 1, 0, Math.PI * 2);
+      ctx.fillStyle = '#e9fff9'; ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+
+    // thief
+    const tp = 1 + 0.06 * Math.sin(G.t * 4);
+    ctx.beginPath(); ctx.arc(THIEF.x, THIEF.y, 16 * tp, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(79,255,214,0.18)'; ctx.fill();
+    ctx.beginPath(); ctx.arc(THIEF.x, THIEF.y, 10, 0, Math.PI * 2);
+    ctx.fillStyle = '#0a1c2a'; ctx.fill();
+    ctx.strokeStyle = '#4fffd6'; ctx.lineWidth = 2; ctx.stroke();
+
+    // particles and popups
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of G.parts) {
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 15px Segoe UI, Arial';
+    for (const p of G.pops) {
+      ctx.globalAlpha = Math.min(1, p.life / 0.4);
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x, p.y);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    if (G.flash > 0.01) {
+      ctx.fillStyle = `rgba(79,255,214,${G.flash * 0.25})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    drawHUD();
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 10px Segoe UI, Arial';
+    ctx.fillStyle = 'rgba(143,168,200,0.6)';
+    ctx.fillText(`COMBO x${G.combo}`, 10, H - 10);
+  }
+
+  // Read-only view of the world in page coordinates, for tests and bots.
+  function publish() {
+    const r = canvas.getBoundingClientRect();
+    const k = r.width / W;
+    const P = (x, y) => ({ x: +(r.left + x * k).toFixed(1), y: +(r.top + y * k).toFixed(1) });
+    const nextL = G.busy ? '' : (G.word[G.idx] || '');
+    window.__game = {
+      phase: G.phase,
+      score: G.score,
+      best: G.best,
+      lives: G.lives,
+      round: G.round,
+      word: G.word,
+      filled: G.word.slice(0, G.idx),
+      nextLetter: nextL,
+      ready: G.phase === 'playing' && !G.busy && !G.pick,
+      pickInFlight: !!G.pick,
+      alarm: +G.alarm.toFixed(3),
+      scale: k,
+      radius: { tumbler: R_TUMBLER * k, guard: R_GUARD * k, pick: R_PICK * k },
+      bounds: { left: r.left, right: r.right, top: r.top + TOP * k, bottom: r.top + H * k },
+      thief: P(THIEF.x, THIEF.y),
+      pillars: G.pillars.map(p => ({ ...P(p.x, p.y), w: p.w * k, h: p.h * k })),
+      guards: G.guards.map(g => ({ ...P(g.x, g.y), dir: g.dir })),
+      tumblers: G.tumblers.filter(t => !t.dead).map(t => ({
+        ...P(t.x, t.y), letter: t.letter, next: t.letter === nextL, decoy: !G.word.includes(t.letter),
+      })),
+    };
+  }
+
+  function sizeCanvas() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+  }
+  sizeCanvas();
+  publish();
+
+  const loop = now => {
+    rafId = requestAnimationFrame(loop);
+    const dt = Math.min(0.05, (now - (last || now)) / 1000);
+    last = now;
+    update(dt);
+    draw();
+    publish();
+  };
+  rafId = requestAnimationFrame(loop);
+
+  return {
+    start,
+    destroy() {
+      cancelAnimationFrame(rafId);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onCancel);
+    },
+  };
+}
+
+function App() {
+  const canvasRef = useRef(null);
+  const gameRef = useRef(null);
+  const [ui, setUi] = useState({ phase: 'menu', score: 0, best: 0, reason: '' });
+
+  useEffect(() => {
+    const game = createGame(canvasRef.current, setUi);
+    gameRef.current = game;
+    setUi(u => ({ ...u, best: Number(window.__game && window.__game.best) || u.best }));
+    return () => game.destroy();
+  }, []);
+
+  return (
+    <div className="app">
+      <div className="stage">
+        <canvas ref={canvasRef} aria-label="Tumbler Heist play area" />
+        {ui.phase !== 'playing' && (
+          <div className="overlay">
+            <div className="title">TUMBLER HEIST</div>
+            {ui.phase === 'over' ? (
+              <>
+                <div className="reason">{ui.reason}</div>
+                <div className="final">Score <b>{ui.score}</b></div>
+                <div className="final">Best <b>{ui.best}</b></div>
+              </>
+            ) : (
+              <>
+                <div className="hint">Drag from the thief, release to throw. Snatch the vault word letter by letter.</div>
+                {ui.best > 0 && <div className="final">Best <b>{ui.best}</b></div>}
+              </>
+            )}
+            <button className="btn" data-testid="start-btn" onClick={() => gameRef.current && gameRef.current.start()}>
+              {ui.phase === 'over' ? 'Heist again' : 'Start heist'}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
