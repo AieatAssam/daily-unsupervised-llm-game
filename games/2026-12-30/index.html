@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Mimic Vault</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@8.1.9/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05040d; overflow: hidden;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    touch-action: none; user-select: none;
+  }
+  #root { width: 100%; height: 100%; }
+  .app {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    background: radial-gradient(circle at 50% 8%, #1a1638 0%, #0b0a1f 58%, #040308 100%);
+    color: #e6ecff;
+  }
+  .hud {
+    display: flex; justify-content: space-between; align-items: center;
+    height: 44px; padding: 0 10px; font-size: 13px; font-weight: 700; letter-spacing: 1px;
+  }
+  .hud .v { display: block; font-size: 20px; color: #fff; text-shadow: 0 0 10px rgba(79,247,255,0.7); }
+  .hud .lab { opacity: 0.6; font-size: 11px; }
+  .lives { color: #ff4d6d; text-shadow: 0 0 8px rgba(255,77,109,0.8); font-size: 18px; }
+  .board-wrap { position: relative; }
+  canvas {
+    display: block; border-radius: 10px; touch-action: none; cursor: pointer;
+    box-shadow: 0 0 26px rgba(120,110,255,0.28);
+  }
+  .overlay {
+    position: absolute; inset: 0; border-radius: 10px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 14px; padding: 18px; text-align: center;
+    background: rgba(5,4,13,0.66);
+  }
+  .title {
+    font-size: 32px; font-weight: 800; letter-spacing: 3px;
+    color: #4ff7ff; text-shadow: 0 0 16px rgba(79,247,255,0.85);
+  }
+  .hint { font-size: 15px; line-height: 1.45; max-width: 290px; opacity: 0.92; }
+  .final { font-size: 16px; opacity: 0.9; line-height: 1.6; }
+  .final b { font-size: 22px; color: #fff; }
+  .alarm { font-size: 18px; font-weight: 800; letter-spacing: 2px; color: #ff5ad6; text-shadow: 0 0 10px rgba(255,90,214,0.8); }
+  .btn {
+    min-width: 200px; min-height: 56px; border: none; border-radius: 28px;
+    font-size: 18px; font-weight: 800; letter-spacing: 1px; color: #05040d; cursor: pointer;
+    background: linear-gradient(120deg, #4ff7ff, #ff5ad6);
+    box-shadow: 0 0 18px rgba(79,247,255,0.55);
+  }
+  .foot { font-size: 12px; opacity: 0.5; height: 18px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+// Logical playfield 360 x 600. Everything below is in these units.
+const W = 360, H = 600, R = 9, WALL = 14;
+const DASH_LEN = 230, DASH_TIME = 0.22;
+const HOT_LIMIT = 0.3;         // seconds inside a lens cone before you are caught
+const STILL_LIMIT = 5;         // standing still this long trips the alarm
+const WARMUP = 4;              // lenses boot after a run starts
+const RESUME = 1.6;            // lenses re-arm after a vault clear
+const INVUL = 1.5;             // grace after being spotted
+const CAM_RANGE = 640;
+const SPAWN = { x: 180, y: 548 };
+const DOOR = { x: 180, y: 14, r: 40 };
+const CAM_SITES = [{ x: 26, y: 26 }, { x: 334, y: 26 }, { x: 26, y: 574 }, { x: 334, y: 574 }];
+const TAU = Math.PI * 2;
+const DAY = '2026-12-30';
+const BEST_KEY = `arcade.${DAY}.best`;
+
+const wrapAng = a => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
+const dist = (ax, ay, bx, by) => Math.hypot(ax - bx, ay - by);
+const multOf = streak => Math.min(5, 1 + Math.floor(streak / 2));
+
+function inPillar(x, y, pillars, pad) {
+  for (const p of pillars) if (x > p.x - pad && x < p.x + p.w + pad && y > p.y - pad && y < p.y + p.h + pad) return true;
+  return false;
+}
+
+// Dash = a swipe direction. The thief slides until a wall, pillar or the vault door.
+function traceDash(from, dir, pillars) {
+  const path = [{ x: from.x, y: from.y }];
+  let x = from.x, y = from.y, cleared = false;
+  for (let i = 0; i < DASH_LEN / 2; i++) {
+    const nx = x + dir.x * 2, ny = y + dir.y * 2;
+    if (dist(nx, ny, DOOR.x, DOOR.y) < DOOR.r) { path.push({ x: nx, y: ny }); cleared = true; break; }
+    if (nx < WALL + R || nx > W - WALL - R || ny < WALL + R || ny > H - WALL - R || inPillar(nx, ny, pillars, R)) break;
+    x = nx; y = ny; path.push({ x, y });
+  }
+  return { path, end: path[path.length - 1], cleared };
+}
+
+// Pillars block lens sight lines, so hiding behind one is a real option.
+function losBlocked(ax, ay, bx, by, pillars) {
+  const n = Math.ceil(dist(ax, ay, bx, by) / 8);
+  for (let i = 1; i < n; i++) {
+    const t = i / n;
+    if (inPillar(ax + (bx - ax) * t, ay + (by - ay) * t, pillars, 0)) return true;
+  }
+  return false;
+}
+
+function inCone(cam, x, y, pillars) {
+  if (dist(cam.x, cam.y, x, y) > CAM_RANGE) return false;
+  const a = Math.atan2(y - cam.y, x - cam.x);
+  if (Math.abs(wrapAng(a - cam.angle)) > cam.halfW) return false;
+  return !losBlocked(cam.x, cam.y, x, y, pillars);
+}
+
+// Lenses learn: they aim at the circular mean of where the thief usually stops.
+function learnedAim(cam, ends) {
+  let sx = 0, sy = 0;
+  for (const e of ends) { const a = Math.atan2(e.y - cam.y, e.x - cam.x); sx += Math.cos(a); sy += Math.sin(a); }
+  return Math.atan2(sy, sx);
+}
+
+function makePillars(level) {
+  const out = [];
+  const want = Math.min(5, 1 + level);
+  for (let tries = 0; tries < 400 && out.length < want; tries++) {
+    const w = 40 + Math.random() * 24, h = 40 + Math.random() * 24;
+    const x = 56 + Math.random() * (W - 112 - w), y = 120 + Math.random() * (H - 240 - h);
+    const cx = x + w / 2, cy = y + h / 2;
+    if (dist(cx, cy, SPAWN.x, SPAWN.y) < 110 || dist(cx, cy, DOOR.x, DOOR.y) < 110) continue;
+    if (out.some(q => x < q.x + q.w + 30 && x + w > q.x - 30 && y < q.y + q.h + 30 && y + h > q.y - 30)) continue;
+    out.push({ x, y, w, h });
+  }
+  return out;
+}
+
+function makeCoins(level, pillars) {
+  const out = [];
+  const want = Math.min(10, 6 + level);
+  for (let tries = 0; tries < 800 && out.length < want; tries++) {
+    const x = 44 + Math.random() * (W - 88), y = 96 + Math.random() * (H - 168);
+    if (dist(x, y, SPAWN.x, SPAWN.y) < 70 || dist(x, y, DOOR.x, DOOR.y) < 70) continue;
+    if (inPillar(x, y, pillars, 18)) continue;
+    if (out.some(c => dist(x, y, c.x, c.y) < 52)) continue;
+    out.push({ x, y, taken: false, bob: Math.random() * TAU });
+  }
+  return out;
+}
+
+function glowSprite(rgb, size) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const x = c.getContext('2d');
+  const g = x.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, `rgba(${rgb},0.95)`);
+  g.addColorStop(0.35, `rgba(${rgb},0.35)`);
+  g.addColorStop(1, `rgba(${rgb},0)`);
+  x.fillStyle = g;
+  x.fillRect(0, 0, size, size);
+  return c;
+}
+
+function makeBackground() {
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0d0b24');
+  g.addColorStop(1, '#05040d');
+  x.fillStyle = g;
+  x.fillRect(0, 0, W, H);
+  x.strokeStyle = 'rgba(120,140,255,0.07)';
+  x.lineWidth = 1;
+  for (let i = 0; i <= W; i += 30) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, H); x.stroke(); }
+  for (let j = 0; j <= H; j += 30) { x.beginPath(); x.moveTo(0, j); x.lineTo(W, j); x.stroke(); }
+  return c;
+}
+
+function blankState(best) {
+  return {
+    phase: 'menu', score: 0, lives: 3, level: 0, streak: 0, best, time: 0, still: 0,
+    thief: { x: SPAWN.x, y: SPAWN.y }, dash: null, hot: 0, invul: 0, warm: 0, pause: 0,
+    clearing: false, pillars: [], coins: [], cams: [],
+    ends: [{ ...SPAWN }, { ...SPAWN }],
+    parts: [], pops: [], shake: 0, flash: 0, drag: null, k: 1,
+  };
+}
+
+function setupLevel(G) {
+  G.level += 1;
+  G.pillars = makePillars(G.level);
+  G.coins = makeCoins(G.level, G.pillars);
+  G.cams = CAM_SITES.slice(0, Math.min(4, G.level)).map(s => ({
+    x: s.x, y: s.y, aim: learnedAim(s, G.ends), t: Math.random() * 5,
+    angle: 0, amp: 0.45, omega: 1.1, halfW: 0.2, range: CAM_RANGE, seeing: false,
+  }));
+  G.thief = { x: SPAWN.x, y: SPAWN.y, dashing: false };
+  G.dash = null;
+  G.hot = 0;
+  G.still = 0;
+  G.clearing = false;
+}
+
+function burst(G, x, y, c, n, sp) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * TAU, v = sp * (0.4 + Math.random() * 0.8);
+    G.parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 + Math.random() * 0.4, max: 0.9, c, s: 1.5 + Math.random() * 2 });
+  }
+}
+
+function pop(G, x, y, text, c) { G.pops.push({ x, y, text, c, life: 0.9 }); }
+
+let audioCtx = null;
+function ensureAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch (e) { audioCtx = null; }
+}
+function tone(f1, f2, dur, type = 'triangle', vol = 0.07) {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f1, t);
+  o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(audioCtx.destination);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+
+function collect(G, c, d) {
+  c.taken = true;
+  const pts = 10 * multOf(G.streak);
+  G.score += pts;
+  d.coins++;
+  pop(G, c.x, c.y, `+${pts}`, '#ffd166');
+  burst(G, c.x, c.y, '255,209,102', 10, 90);
+  tone(880, 1320, 0.12);
+}
+
+function gameOver(G) {
+  G.phase = 'over';
+  G.best = Math.max(G.best, G.score);
+  try { localStorage.setItem(BEST_KEY, String(G.best)); } catch (e) {}
+}
+
+function caught(G) {
+  G.lives -= 1;
+  G.streak = 0;
+  G.dash = null;
+  G.hot = 0;
+  G.thief = { x: SPAWN.x, y: SPAWN.y, dashing: false };
+  G.still = 0;
+  G.invul = INVUL;
+  G.shake = 12;
+  G.flash = 1;
+  burst(G, SPAWN.x, SPAWN.y, '255,77,109', 26, 160);
+  tone(260, 70, 0.45, 'sawtooth', 0.09);
+  if (G.lives <= 0) gameOver(G);
+}
+
+function finishDash(G) {
+  const d = G.dash;
+  G.dash = null;
+  G.thief.dashing = false;
+  if (d.cleared) {
+    const bonus = 100 + 40 * G.level;
+    G.score += bonus;
+    G.clearing = true;
+    G.pause = 1.4;
+    G.bannerBonus = bonus;
+    burst(G, DOOR.x, DOOR.y + 10, '255,209,102', 40, 220);
+    tone(523, 1046, 0.35, 'square', 0.05);
+    return;
+  }
+  G.streak = d.coins > 0 ? G.streak + 1 : 0;
+  G.ends.push({ x: d.end.x, y: d.end.y });
+  if (G.ends.length > 6) G.ends.shift();
+}
+
+function update(G, dt) {
+  G.time += dt;
+  G.shake = Math.max(0, G.shake - dt * 30);
+  G.flash = Math.max(0, G.flash - dt * 2.5);
+  for (const p of G.parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 1 - dt * 3; p.vy *= 1 - dt * 3; p.life -= dt; }
+  G.parts = G.parts.filter(p => p.life > 0);
+  for (const p of G.pops) { p.y -= 28 * dt; p.life -= dt; }
+  G.pops = G.pops.filter(p => p.life > 0);
+
+  // Lenses sweep and keep learning, even on the menu.
+  const lv = Math.max(1, G.level);
+  for (const c of G.cams) {
+    c.t += dt;
+    c.amp = Math.min(0.8, 0.45 + 0.05 * lv);
+    c.omega = Math.min(2.6, 1.1 + 0.15 * lv);
+    c.halfW = Math.min(0.3, 0.2 + 0.01 * lv);
+    const target = learnedAim(c, G.ends);
+    c.aim += wrapAng(target - c.aim) * Math.min(1, dt * 0.6);
+    c.angle = c.aim + c.amp * Math.sin(c.t * c.omega);
+  }
+  if (G.phase !== 'playing') return;
+
+  G.invul = Math.max(0, G.invul - dt);
+  G.warm = Math.max(0, G.warm - dt);
+  if (G.pause > 0) {
+    G.pause -= dt;
+    if (G.pause <= 0 && G.clearing) { setupLevel(G); G.warm = RESUME; G.invul = RESUME; }
+  }
+  const armed = G.warm <= 0 && G.pause <= 0 && G.invul <= 0;
+
+  if (G.dash) {
+    const d = G.dash;
+    d.t += dt;
+    const f = Math.min(1, d.t / DASH_TIME);
+    const fi = f * (d.path.length - 1), i = Math.floor(fi), j = Math.min(i + 1, d.path.length - 1), u = fi - i;
+    G.thief.x = d.path[i].x + (d.path[j].x - d.path[i].x) * u;
+    G.thief.y = d.path[i].y + (d.path[j].y - d.path[i].y) * u;
+    for (const c of G.coins) if (!c.taken && dist(c.x, c.y, G.thief.x, G.thief.y) < 20) collect(G, c, d);
+    if (f >= 1) {
+      G.thief.x = d.end.x; G.thief.y = d.end.y;
+      finishDash(G);
+    }
+  }
+
+  // Standing still too long trips the alarm: nothing to hide from, so no idling.
+  G.still = G.dash ? 0 : G.still + dt;
+  let seen = armed && G.still > STILL_LIMIT;
+  for (const c of G.cams) {
+    c.seeing = armed && inCone(c, G.thief.x, G.thief.y, G.pillars);
+    if (c.seeing) seen = true;
+  }
+  G.hot = seen ? G.hot + dt : Math.max(0, G.hot - dt * 1.2);
+  if (G.hot >= HOT_LIMIT) caught(G);
+}
+
+function render(ctx, G, bg, sprites, t) {
+  const k = G.k;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.save();
+  if (G.shake > 0) ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+  ctx.drawImage(bg, 0, 0, W, H);
+
+  // Walls with a gap for the vault door.
+  ctx.strokeStyle = 'rgba(79,247,255,0.85)';
+  ctx.shadowColor = 'rgba(79,247,255,0.6)';
+  ctx.shadowBlur = 8;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(DOOR.x - 40, WALL); ctx.lineTo(WALL, WALL); ctx.lineTo(WALL, H - WALL);
+  ctx.lineTo(W - WALL, H - WALL); ctx.lineTo(W - WALL, WALL); ctx.lineTo(DOOR.x + 40, WALL);
+  ctx.stroke();
+  ctx.shadowBlur = 0;
+
+  // Vault door.
+  const pulse = 0.5 + 0.5 * Math.sin(t * 4);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.drawImage(sprites.gold, DOOR.x - 46, DOOR.y - 46, 92, 92);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = `rgba(255,209,102,${0.6 + 0.4 * pulse})`;
+  ctx.fillRect(DOOR.x - 40, WALL - 3, 80, 6);
+
+  // Pillars.
+  for (const p of G.pillars) {
+    ctx.fillStyle = '#1b1744';
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.strokeStyle = 'rgba(160,120,255,0.9)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(p.x + 1, p.y + 1, p.w - 2, p.h - 2);
+    ctx.strokeStyle = 'rgba(160,120,255,0.25)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(p.x, p.y, p.w, p.h);
+  }
+
+  // Loot.
+  for (const c of G.coins) {
+    if (c.taken) continue;
+    const by = c.y + Math.sin(t * 3 + c.bob) * 2;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(sprites.gold, c.x - 14, by - 14, 28, 28);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#ffe49a';
+    ctx.beginPath(); ctx.arc(c.x, by, 4, 0, TAU); ctx.fill();
+  }
+
+  // Lens cones: cyan when idle, red while they have you.
+  for (const c of G.cams) {
+    const a0 = c.angle - c.halfW, a1 = c.angle + c.halfW;
+    ctx.beginPath();
+    ctx.moveTo(c.x, c.y);
+    ctx.arc(c.x, c.y, CAM_RANGE, a0, a1);
+    ctx.closePath();
+    ctx.fillStyle = c.seeing ? 'rgba(255,77,109,0.28)' : 'rgba(79,247,255,0.11)';
+    ctx.fill();
+    ctx.strokeStyle = c.seeing ? 'rgba(255,77,109,0.9)' : 'rgba(79,247,255,0.55)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(c.x + Math.cos(a0) * 300, c.y + Math.sin(a0) * 300);
+    ctx.lineTo(c.x, c.y);
+    ctx.lineTo(c.x + Math.cos(a1) * 300, c.y + Math.sin(a1) * 300);
+    ctx.stroke();
+    // Learned aim: where the lens thinks you will be.
+    ctx.setLineDash([4, 6]);
+    ctx.strokeStyle = 'rgba(255,90,214,0.7)';
+    ctx.beginPath();
+    ctx.moveTo(c.x, c.y);
+    ctx.lineTo(c.x + Math.cos(c.aim) * 120, c.y + Math.sin(c.aim) * 120);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(sprites.magenta, c.x - 16, c.y - 16, 32, 32);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // Dash preview while aiming.
+  const th = G.thief;
+  if (G.drag && G.drag.moved && G.phase === 'playing' && !G.dash && G.pause <= 0) {
+    const dx = G.drag.x1 - G.drag.x0, dy = G.drag.y1 - G.drag.y0, L = Math.hypot(dx, dy) || 1;
+    const res = traceDash(th, { x: dx / L, y: dy / L }, G.pillars);
+    ctx.setLineDash([3, 6]);
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    res.path.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(res.end.x, res.end.y, 4, 0, TAU); ctx.fillStyle = 'rgba(255,255,255,0.8)'; ctx.fill();
+  }
+
+  // Dash trail.
+  if (G.dash) {
+    const d = G.dash, n = Math.min(d.path.length - 1, Math.floor((d.t / DASH_TIME) * (d.path.length - 1)));
+    ctx.strokeStyle = 'rgba(200,255,255,0.45)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let i = 0; i <= n; i++) (i ? ctx.lineTo(d.path[i].x, d.path[i].y) : ctx.moveTo(d.path[i].x, d.path[i].y));
+    ctx.stroke();
+  }
+
+  // Thief.
+  const blink = G.invul > 0 && Math.floor(t * 12) % 2 === 0;
+  if (!blink) {
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(G.hot > 0 ? sprites.red : sprites.cyan, th.x - 24, th.y - 24, 48, 48);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#eafcff';
+    ctx.beginPath(); ctx.arc(th.x, th.y, R, 0, TAU); ctx.fill();
+    ctx.strokeStyle = '#4ff7ff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  if (G.phase === 'playing' && !G.dash && G.still > 2.5 && G.warm <= 0 && G.pause <= 0) {
+    ctx.font = '800 12px Segoe UI, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff5ad6';
+    ctx.fillText(`MOVE  ${Math.max(0, STILL_LIMIT - G.still).toFixed(1)}`, th.x, th.y - 22);
+  }
+  if (G.hot > 0) {
+    ctx.strokeStyle = '#ff4d6d';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(th.x, th.y, 17, -Math.PI / 2, -Math.PI / 2 + TAU * Math.min(1, G.hot / HOT_LIMIT));
+    ctx.stroke();
+  }
+
+  // Particles and pops.
+  for (const p of G.parts) {
+    ctx.globalAlpha = Math.max(0, p.life / p.max);
+    ctx.fillStyle = `rgb(${p.c})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.s, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.font = '800 16px Segoe UI, Arial, sans-serif';
+  ctx.textAlign = 'center';
+  for (const p of G.pops) {
+    ctx.globalAlpha = Math.min(1, p.life * 2);
+    ctx.fillStyle = p.c;
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+
+  // Status banners.
+  ctx.textAlign = 'center';
+  if (G.phase === 'playing' && G.pause > 0 && G.clearing) {
+    ctx.font = '800 30px Segoe UI, Arial, sans-serif';
+    ctx.fillStyle = '#ffd166';
+    ctx.shadowColor = 'rgba(255,209,102,0.9)';
+    ctx.shadowBlur = 14;
+    ctx.fillText('VAULT CLEARED', W / 2, H / 2 - 6);
+    ctx.shadowBlur = 0;
+    ctx.font = '700 16px Segoe UI, Arial, sans-serif';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`+${G.bannerBonus}  ·  ${G.level < 4 ? 'next vault: one more lens' : 'next vault: faster lenses'}`, W / 2, H / 2 + 22);
+  } else if (G.phase === 'playing' && G.warm > 0) {
+    ctx.font = '700 13px Segoe UI, Arial, sans-serif';
+    ctx.fillStyle = 'rgba(255,90,214,0.9)';
+    ctx.fillText(`LENSES ARMING ${Math.ceil(G.warm)}`, W / 2, H - 22);
+  }
+  if (G.flash > 0) {
+    ctx.fillStyle = `rgba(255,77,109,${G.flash * 0.3})`;
+    ctx.fillRect(-20, -20, W + 40, H + 40);
+  }
+  ctx.restore();
+}
+
+function App() {
+  const canvasRef = useRef(null);
+  const wrapRef = useRef(null);
+  const actionsRef = useRef({});
+  const [phase, setPhase] = useState('menu');
+  const [hud, setHud] = useState({ score: 0, best: 0, lives: 3, level: 0, mult: 1 });
+  const [final, setFinal] = useState({ score: 0, best: 0 });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const wrap = wrapRef.current;
+    const ctx = canvas.getContext('2d');
+    const bg = makeBackground();
+    const sprites = {
+      gold: glowSprite('255,209,102', 64),
+      cyan: glowSprite('79,247,255', 64),
+      red: glowSprite('255,77,109', 64),
+      magenta: glowSprite('255,90,214', 64),
+    };
+    let savedBest = 0;
+    try { savedBest = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) {}
+    const G = blankState(savedBest);
+    setupLevel(G);
+    G.level = 1;
+    G.phase = 'menu';
+    let lastHud = '';
+
+    const layout = () => {
+      const s = Math.max(0.5, Math.min(1.6, Math.min(window.innerWidth / W, (window.innerHeight - 120) / H)));
+      const dpr = window.devicePixelRatio || 1;
+      G.k = s * dpr;
+      G.scale = s;
+      canvas.style.width = `${W * s}px`;
+      canvas.style.height = `${H * s}px`;
+      canvas.width = Math.round(W * s * dpr);
+      canvas.height = Math.round(H * s * dpr);
+      wrap.style.width = `${W * s}px`;
+    };
+    layout();
+    window.addEventListener('resize', layout);
+
+    const toLogical = e => {
+      const r = canvas.getBoundingClientRect();
+      return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
+    };
+    const canDash = () => G.phase === 'playing' && !G.dash && G.pause <= 0;
+
+    const onDown = e => {
+      if (G.phase !== 'playing') return;
+      ensureAudio();
+      const p = toLogical(e);
+      G.drag = { id: e.pointerId, x0: p.x, y0: p.y, x1: p.x, y1: p.y, moved: false };
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    };
+    const onMove = e => {
+      if (!G.drag || G.drag.id !== e.pointerId) return;
+      const p = toLogical(e);
+      G.drag.x1 = p.x; G.drag.y1 = p.y;
+      if (dist(G.drag.x0, G.drag.y0, p.x, p.y) >= 14) G.drag.moved = true;
+    };
+    const onUp = e => {
+      if (!G.drag || G.drag.id !== e.pointerId) return;
+      const d = G.drag;
+      G.drag = null;
+      const dx = d.x1 - d.x0, dy = d.y1 - d.y0, L = Math.hypot(dx, dy);
+      if (L < 18 || !canDash()) return;
+      const dir = { x: dx / L, y: dy / L };
+      const res = traceDash(G.thief, dir, G.pillars);
+      G.dash = { path: res.path, end: res.end, cleared: res.cleared, t: 0, coins: 0 };
+      G.thief.dashing = true;
+      tone(320, 120, 0.16, 'sine', 0.05);
+    };
+    const onCancel = () => { G.drag = null; };
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onCancel);
+
+    const setPh = p => setPhase(p);
+    actionsRef.current.start = () => {
+      ensureAudio();
+      const { best, k, scale } = G;
+      Object.assign(G, blankState(best));
+      G.k = k;
+      G.scale = scale;
+      G.phase = 'playing';
+      setupLevel(G);
+      G.warm = WARMUP;
+      G.invul = 0;
+      setPh('playing');
+    };
+
+    let last = performance.now();
+    let raf = 0;
+    let t = 0;
+    let prevPhase = G.phase;
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      t += dt;
+      update(G, dt);
+      if (G.phase === 'over' && prevPhase !== 'over') {
+        setFinal({ score: G.score, best: G.best });
+        setPh('over');
+      }
+      prevPhase = G.phase;
+      render(ctx, G, bg, sprites, t);
+
+      const rect = canvas.getBoundingClientRect();
+      const mult = multOf(G.streak);
+      window.__game = {
+        phase: G.phase,
+        score: G.score,
+        best: Math.max(G.best, G.score),
+        lives: G.lives,
+        level: G.level,
+        streak: G.streak,
+        combo: mult,
+        canDash: canDash(),
+        thief: { x: G.thief.x, y: G.thief.y, dashing: !!G.dash, invul: G.invul > 0 },
+        coins: G.coins.filter(c => !c.taken).map(c => ({ x: c.x, y: c.y })),
+        pillars: G.pillars.map(p => ({ x: p.x, y: p.y, w: p.w, h: p.h })),
+        door: { x: DOOR.x, y: DOOR.y, r: DOOR.r },
+        cams: G.cams.map(c => ({ x: c.x, y: c.y, aim: c.aim, angle: c.angle, halfW: c.halfW, range: c.range, seeing: c.seeing })),
+        armed: G.warm <= 0 && G.pause <= 0 && G.invul <= 0,
+        board: { left: rect.left, top: rect.top, scale: G.scale, w: W, h: H },
+      };
+
+      const key = `${G.score}|${Math.max(G.best, G.score)}|${G.lives}|${G.level}|${mult}`;
+      if (key !== lastHud) {
+        lastHud = key;
+        setHud({ score: G.score, best: Math.max(G.best, G.score), lives: G.lives, level: G.level, mult });
+      }
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', layout);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onCancel);
+    };
+  }, []);
+
+  const start = () => actionsRef.current.start && actionsRef.current.start();
+  const hearts = '♥'.repeat(Math.max(0, hud.lives));
+
+  return (
+    <div className="app">
+      <div className="hud" ref={wrapRef} style={{ width: '100%' }}>
+        <div><span className="lab">SCORE</span><span className="v" data-testid="score">{hud.score}</span></div>
+        <div><span className="lab">BEST</span><span className="v">{hud.best}</span></div>
+        <div><span className="lab">VAULT {hud.level}{hud.mult > 1 ? `  ·  x${hud.mult}` : ''}</span><span className="lives">{hearts || '·'}</span></div>
+      </div>
+      <div className="board-wrap">
+        <canvas ref={canvasRef} data-testid="board" />
+        {phase === 'menu' && (
+          <div className="overlay">
+            <div className="title">MIMIC VAULT</div>
+            <div className="hint">Swipe to dash the thief. Grab the loot, reach the vault door. The lenses learn where you stop, so never repeat a route.</div>
+            <button className="btn" data-testid="start-btn" onClick={start}>START HEIST</button>
+          </div>
+        )}
+        {phase === 'over' && (
+          <div className="overlay">
+            <div className="alarm">BUSTED</div>
+            <div className="final">Score <b>{final.score}</b><br />Best <b>{final.best}</b></div>
+            <button className="btn" data-testid="start-btn" onClick={start}>RUN AGAIN</button>
+          </div>
+        )}
+      </div>
+      <div className="foot">swipe to dash · touch or mouse</div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
