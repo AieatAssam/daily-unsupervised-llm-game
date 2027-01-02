@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Clock Cipher</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@8.1.9/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #05060f; overflow: hidden; touch-action: none; user-select: none;
+    font-family: 'Segoe UI', Arial, sans-serif; color: #e6ecff;
+  }
+  #root { width: 100%; height: 100%; }
+  .app {
+    width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; padding: 8px;
+    background: radial-gradient(circle at 50% 12%, #171c3d 0%, #080b1b 60%, #03040a 100%);
+    touch-action: none;
+  }
+  .hud { display: flex; justify-content: space-around; width: min(92vw, 360px); }
+  .hud-item { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85; text-align: center; }
+  .hud-item b { display: block; font-size: 18px; color: #fff; text-shadow: 0 0 8px #4fe3ff; letter-spacing: 0; }
+  .field { position: relative; width: min(92vw, 360px); }
+  .board {
+    display: block; width: 100%; height: auto; aspect-ratio: 360 / 420;
+    border-radius: 12px; touch-action: none;
+    box-shadow: 0 0 24px rgba(79, 227, 255, 0.15);
+  }
+  .overlay {
+    position: absolute; inset: 0; border-radius: 12px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px; padding: 16px; text-align: center;
+    background: rgba(5, 6, 15, 0.74);
+  }
+  .overlay h1 {
+    margin: 0; font-size: 28px; letter-spacing: 3px; color: #fff;
+    text-shadow: 0 0 14px #ff4d6d, 0 0 28px #4fe3ff;
+  }
+  .overlay p { margin: 0; font-size: 14px; line-height: 1.45; max-width: 320px; }
+  .start-btn {
+    min-width: 160px; min-height: 48px; padding: 10px 24px;
+    font-size: 18px; font-weight: 700; letter-spacing: 2px; color: #05060f;
+    background: linear-gradient(90deg, #4fe3ff, #ff4d6d);
+    border: 0; border-radius: 24px; cursor: pointer;
+    box-shadow: 0 0 18px rgba(79, 227, 255, 0.5);
+    touch-action: none;
+  }
+  .pad { display: flex; flex-direction: column; gap: 8px; width: min(92vw, 360px); }
+  .row { display: flex; gap: 8px; justify-content: center; }
+  .key, .chip, .place {
+    height: 44px; color: #e6ecff; font-weight: 700; letter-spacing: 1px;
+    background: #121733; border: 2px solid #3b4a8a; border-radius: 10px;
+    touch-action: none; cursor: pointer;
+  }
+  .key { width: 72px; font-size: 18px; }
+  .chip { flex: 1; max-width: 96px; font-size: 12px; border-color: var(--c); opacity: 0.55; }
+  .chip.on { opacity: 1; box-shadow: 0 0 14px var(--c); }
+  .place { flex: 1; max-width: 120px; font-size: 13px; background: #1d2450; }
+  .hint { font-size: 12px; line-height: 1.4; opacity: 0.7; text-align: center; max-width: 340px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const BEST_KEY = 'arcade.2027-01-02.best';
+const W = 360, H = 420;
+const COLS = 5, ROWS = 3;
+const X0 = 64, Y0 = 56, CW = 56, CH = 80;
+const BOARD_R = X0 + COLS * CW;
+const LEAK_X = 50;          // tick this far left has reached the core
+const RANGE = 140;          // cog reach, to the right of its cell centre
+const COG_LIFE = 9;
+const COG_COOL = 1.0;
+const LIVES = 3;
+const REWIRE_EVERY = 60;
+const COLOURS = [
+  { name: 'RED', hex: '#ff4d6d' },
+  { name: 'CYAN', hex: '#4fe3ff' },
+  { name: 'GREEN', hex: '#7dff8a' },
+];
+const SYMS = ['tri', 'sq', 'circ'];
+const SYM_LABEL = { tri: 'TRI', sq: 'SQ', circ: 'ORB' };
+
+function makeGlow(hex) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 96;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(48, 48, 0, 48, 48, 48);
+  grd.addColorStop(0, hex);
+  grd.addColorStop(0.35, hex + '88');
+  grd.addColorStop(1, hex + '00');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 96, 96);
+  return c;
+}
+const GLOWS = COLOURS.map(c => makeGlow(c.hex));
+const WHITE_GLOW = makeGlow('#dfe7ff');
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function shuffle(a) {
+  const r = a.slice();
+  for (let i = r.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [r[i], r[j]] = [r[j], r[i]];
+  }
+  return r;
+}
+const cellCX = c => X0 + c * CW + CW / 2;
+const cellCY = r => Y0 + r * CH + CH / 2;
+
+function loadBest() {
+  const v = parseInt(localStorage.getItem(BEST_KEY) || '0', 10);
+  return isNaN(v) ? 0 : v;
+}
+
+// ---------- audio (created on first user gesture) ----------
+let AC = null;
+function ensureAudio() {
+  if (!AC) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) AC = new Ctx();
+  }
+  if (AC && AC.state === 'suspended') AC.resume();
+}
+function tone(freq, dur = 0.12, type = 'square', vol = 0.05, slideTo = null) {
+  if (!AC) return;
+  const t = AC.currentTime;
+  const o = AC.createOscillator();
+  const g = AC.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(freq, t);
+  if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(AC.destination);
+  o.start(t);
+  o.stop(t + dur + 0.02);
+}
+const SFX = {
+  place: () => tone(520, 0.08, 'triangle', 0.05, 760),
+  blocked: () => tone(140, 0.08, 'sawtooth', 0.04),
+  kill: () => { tone(880, 0.1, 'square', 0.05, 1320); },
+  jam: () => tone(220, 0.25, 'sawtooth', 0.05, 90),
+  leak: () => tone(160, 0.35, 'sawtooth', 0.07, 50),
+  deduce: () => {
+    tone(660, 0.1, 'triangle', 0.06);
+    setTimeout(() => tone(880, 0.1, 'triangle', 0.06), 90);
+    setTimeout(() => tone(1320, 0.18, 'triangle', 0.06), 180);
+  },
+  rewire: () => tone(300, 0.4, 'sine', 0.06, 900),
+  over: () => tone(330, 0.6, 'sawtooth', 0.06, 40),
+};
+
+// ---------- simulation state (lives in a ref, never in React state) ----------
+function newRun() {
+  const perm = shuffle([0, 1, 2]);
+  const weak = {};
+  SYMS.forEach((s, i) => { weak[s] = perm[i]; });   // hidden: symbol -> weakness colour index
+  return {
+    phase: 'menu', t: 0, score: 0, lives: LIVES, combo: 0, best: loadBest(), sel: 0,
+    cursor: { row: 1, col: 2 },
+    ticks: [], cogs: [], parts: [], pops: [], beams: [], jams: [],
+    weak, known: {}, elim: {},
+    spawnT: 1.6, rewireT: REWIRE_EVERY,
+    shake: 0, flash: 0, banner: '', bannerT: 0, nid: 1,
+  };
+}
+
+function burst(S, x, y, hex, n) {
+  for (let i = 0; i < n; i++) {
+    S.parts.push({ x, y, vx: rnd(-130, 130), vy: rnd(-160, 40), life: rnd(0.35, 0.8), max: 0.8, hex });
+  }
+}
+function banner(S, text) { S.banner = text; S.bannerT = 2.4; }
+
+function spawnTick(S, row) {
+  S.ticks.push({
+    id: S.nid++, row, x: BOARD_R + 26, sym: pick(SYMS),
+    spd: Math.min(92, 34 + S.t * 0.55), wob: Math.random() * 6, dead: false,
+  });
+}
+
+function placeCog(S) {
+  const { row, col } = S.cursor;
+  if (S.cogs.some(g => !g.dead && g.row === row && g.col === col)) { SFX.blocked(); return; }
+  S.cogs.push({ id: S.nid++, row, col, colour: S.sel, age: 0, cool: 0.3, dead: false, spin: Math.random() * 6 });
+  SFX.place();
+  burst(S, cellCX(col), cellCY(row), COLOURS[S.sel].hex, 8);
+}
+
+function fireCog(S, g, tk) {
+  const cx = cellCX(g.col), cy = cellCY(g.row);
+  const hex = COLOURS[g.colour].hex;
+  g.cool = COG_COOL;
+  if (g.colour === S.weak[tk.sym]) {
+    tk.dead = true;
+    g.dead = true;  // one pulse per cog: it has done its job
+    S.combo++;
+    const pts = 100 * (1 + Math.floor(S.combo / 3));
+    S.score += pts;
+    S.known[tk.sym] = g.colour;
+    S.beams.push({ x1: cx, y1: cy, x2: tk.x, y2: cy, hex, life: 0.2, max: 0.2 });
+    burst(S, tk.x, cy, hex, 22);
+    S.pops.push({ x: Math.min(tk.x, W - 34), y: cy - 22, text: '+' + pts, hex, life: 0.9 });
+    S.shake = Math.max(S.shake, 3);
+    SFX.kill();
+  } else {
+    // wrong colour: the cog jams and the shot teaches you what the symbol is NOT
+    g.dead = true;
+    S.combo = 0;
+    const e = S.elim[tk.sym] || (S.elim[tk.sym] = []);
+    if (!e.includes(g.colour)) e.push(g.colour);
+    S.jams.push({ x: cx, y: cy, life: 0.4, max: 0.4 });
+    burst(S, cx, cy, '#ff4d6d', 12);
+    if (e.length >= 2) {
+      const rest = [0, 1, 2].find(c => !e.includes(c));
+      S.known[tk.sym] = rest;
+      S.score += 150;
+      S.pops.push({ x: cx, y: cy - 24, text: 'DEDUCED +150', hex: COLOURS[rest].hex, life: 1.2 });
+      banner(S, `${SYM_LABEL[tk.sym]} = ${COLOURS[rest].name}`);
+      SFX.deduce();
+    } else {
+      banner(S, `${SYM_LABEL[tk.sym]} is not ${COLOURS[g.colour].name}`);
+      SFX.jam();
+    }
+  }
+}
+
+function rewire(S) {
+  const perm = shuffle([0, 1, 2]);
+  SYMS.forEach((s, i) => { S.weak[s] = perm[i]; });
+  S.known = {};
+  S.elim = {};
+  banner(S, 'RE-WIRED · ALL CLUES RESET');
+  S.flash = 0.3;
+  S.rewireT = REWIRE_EVERY;
+  SFX.rewire();
+}
+
+function endRun(S) {
+  S.phase = 'over';
+  S.best = Math.max(S.best, S.score);
+  localStorage.setItem(BEST_KEY, String(S.best));
+  SFX.over();
+}
+
+function stepSim(S, dt) {
+  // effects run in every phase
+  for (const p of S.parts) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; }
+  for (const p of S.pops) { p.life -= dt; p.y -= 34 * dt; }
+  for (const b of S.beams) b.life -= dt;
+  for (const j of S.jams) j.life -= dt;
+  S.parts = S.parts.filter(p => p.life > 0);
+  S.pops = S.pops.filter(p => p.life > 0);
+  S.beams = S.beams.filter(b => b.life > 0);
+  S.jams = S.jams.filter(j => j.life > 0);
+  S.shake = Math.max(0, S.shake - dt * 20);
+  S.flash = Math.max(0, S.flash - dt);
+  S.bannerT = Math.max(0, S.bannerT - dt);
+  if (S.phase !== 'playing') return;
+
+  S.t += dt;
+  S.spawnT -= dt;
+  if (S.spawnT <= 0) {
+    const rows = shuffle([0, 1, 2]);
+    spawnTick(S, rows[0]);
+    if (S.t > 25 && Math.random() < 0.45) spawnTick(S, rows[1]);
+    S.spawnT = Math.max(0.9, 2.3 - S.t * 0.016);
+  }
+  S.rewireT -= dt;
+  if (S.rewireT <= 0) rewire(S);
+
+  for (const tk of S.ticks) {
+    if (tk.dead) continue;
+    tk.x -= tk.spd * dt;
+    if (tk.x < LEAK_X) {
+      tk.dead = true;
+      S.lives -= 1;
+      S.combo = 0;
+      S.shake = 8;
+      S.flash = 0.35;
+      burst(S, X0 - 10, cellCY(tk.row), '#ff4d6d', 20);
+      SFX.leak();
+    }
+  }
+
+  for (const g of S.cogs) {
+    if (g.dead) continue;
+    g.age += dt;
+    g.cool -= dt;
+    if (g.age >= COG_LIFE) {
+      g.dead = true;
+      burst(S, cellCX(g.col), cellCY(g.row), COLOURS[g.colour].hex, 6);
+      continue;
+    }
+    if (g.cool <= 0 && g.age > 0.25) {
+      const cx = cellCX(g.col);
+      let best = null;
+      for (const tk of S.ticks) {
+        if (tk.dead || tk.row !== g.row) continue;
+        if (tk.x < cx - 6 || tk.x > cx + RANGE) continue;
+        if (!best || tk.x < best.x) best = tk;
+      }
+      if (best) fireCog(S, g, best);
+    }
+  }
+
+  S.ticks = S.ticks.filter(t => !t.dead);
+  S.cogs = S.cogs.filter(g => !g.dead);
+
+  if (S.lives <= 0) endRun(S);
+}
+
+// ---------- drawing ----------
+function drawSym(ctx, sym, x, y, r) {
+  ctx.beginPath();
+  if (sym === 'tri') {
+    ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.9, y + r * 0.7); ctx.lineTo(x - r * 0.9, y + r * 0.7); ctx.closePath();
+  } else if (sym === 'sq') {
+    ctx.rect(x - r * 0.75, y - r * 0.75, r * 1.5, r * 1.5);
+  } else {
+    ctx.arc(x, y, r * 0.85, 0, Math.PI * 2);
+  }
+  ctx.stroke();
+}
+
+function drawGear(ctx, x, y, r, rot, hex) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.strokeStyle = hex;
+  ctx.fillStyle = 'rgba(8, 10, 24, 0.9)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = hex;
+  for (let i = 0; i < 8; i++) {
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-2.5, -r - 3, 5, 6);
+  }
+  ctx.beginPath(); ctx.arc(0, 0, r * 0.35, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function sprite(ctx, img, x, y, size, alpha) {
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(img, x - size / 2, y - size / 2, size, size);
+  ctx.globalAlpha = 1;
+}
+
+function drawScene(ctx, S, now) {
+  const ts = now / 1000;
+  ctx.save();
+  if (S.shake > 0) ctx.translate(rnd(-1, 1) * S.shake, rnd(-1, 1) * S.shake);
+  ctx.fillStyle = '#070a18';
+  ctx.fillRect(-10, -10, W + 20, H + 20);
+
+  // board cells
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      ctx.fillStyle = 'rgba(120, 150, 255, 0.07)';
+      ctx.fillRect(X0 + c * CW + 2, Y0 + r * CH + 2, CW - 4, CH - 4);
+      ctx.strokeStyle = 'rgba(140, 170, 255, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(X0 + c * CW + 2.5, Y0 + r * CH + 2.5, CW - 5, CH - 5);
+    }
+  }
+  // lane guides and core
+  ctx.fillStyle = 'rgba(79, 227, 255, 0.08)';
+  ctx.fillRect(0, Y0 - 4, X0 - 6, ROWS * CH + 8);
+  ctx.strokeStyle = 'rgba(79, 227, 255, 0.5)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(X0 - 6, Y0 - 4); ctx.lineTo(X0 - 6, Y0 + ROWS * CH + 4); ctx.stroke();
+
+  ctx.globalCompositeOperation = 'lighter';
+  for (let r = 0; r < ROWS; r++) {
+    sprite(ctx, GLOWS[1], 28, cellCY(r), 64, 0.45 + 0.15 * Math.sin(ts * 3 + r));
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  for (let r = 0; r < ROWS; r++) {
+    drawGear(ctx, 28, cellCY(r), 15, ts * (r % 2 ? -0.8 : 0.8), '#4fe3ff');
+  }
+
+  // cog reach bands (telegraph)
+  for (const g of S.cogs) {
+    const hex = COLOURS[g.colour].hex;
+    ctx.fillStyle = hex + '14';
+    ctx.fillRect(cellCX(g.col) - 6, Y0 + g.row * CH + 6, RANGE + 6, CH - 12);
+  }
+
+  // cursor + ghost
+  const { row: cr, col: cc } = S.cursor;
+  const occupied = S.cogs.some(g => g.row === cr && g.col === cc);
+  if (S.phase === 'playing' && !occupied) {
+    const gx = cellCX(cc), gy = cellCY(cr);
+    ctx.globalAlpha = 0.35;
+    drawGear(ctx, gx, gy, 14, ts, COLOURS[S.sel].hex);
+    ctx.globalAlpha = 1;
+  }
+  ctx.strokeStyle = `rgba(255, 255, 255, ${0.5 + 0.3 * Math.sin(ts * 6)})`;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(X0 + cc * CW + 3, Y0 + cr * CH + 3, CW - 6, CH - 6);
+
+  // cogs
+  ctx.globalCompositeOperation = 'lighter';
+  for (const g of S.cogs) {
+    const alpha = g.age > COG_LIFE - 1 ? Math.max(0, COG_LIFE - g.age) : 1;
+    sprite(ctx, GLOWS[g.colour], cellCX(g.col), cellCY(g.row), 68, 0.55 * alpha);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  for (const g of S.cogs) {
+    const alpha = g.age > COG_LIFE - 1 ? Math.max(0, COG_LIFE - g.age) : 1;
+    ctx.globalAlpha = alpha;
+    const x = cellCX(g.col), y = cellCY(g.row);
+    drawGear(ctx, x, y, 15, g.spin + ts * 2, COLOURS[g.colour].hex);
+    if (g.cool > 0) {
+      ctx.strokeStyle = COLOURS[g.colour].hex;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 23, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (1 - g.cool / COG_COOL));
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ticks
+  for (const tk of S.ticks) {
+    const y = cellCY(tk.row) + Math.sin(tk.wob + ts * 4) * 3;
+    const danger = tk.x < X0 + CW * 1.3;
+    ctx.globalCompositeOperation = 'lighter';
+    sprite(ctx, WHITE_GLOW, tk.x, y, danger ? 56 : 40, danger ? 0.5 + 0.3 * Math.sin(ts * 18) : 0.25);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#141a33';
+    ctx.beginPath(); ctx.arc(tk.x, y, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = danger ? '#ff4d6d' : '#c9d6ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(tk.x, y, 17, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = '#eef3ff';
+    ctx.lineWidth = 2;
+    drawSym(ctx, tk.sym, tk.x, y, 9);
+  }
+
+  // beams and jams
+  ctx.globalCompositeOperation = 'lighter';
+  for (const b of S.beams) {
+    const a = b.life / b.max;
+    ctx.strokeStyle = b.hex;
+    ctx.globalAlpha = a;
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(b.x1, b.y1); ctx.lineTo(b.x2, b.y2); ctx.stroke();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(b.x1, b.y1); ctx.lineTo(b.x2, b.y2); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  for (const j of S.jams) {
+    const a = j.life / j.max;
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = '#ff4d6d';
+    ctx.lineWidth = 3;
+    const s = 12 + (1 - a) * 10;
+    ctx.beginPath();
+    ctx.moveTo(j.x - s, j.y - s); ctx.lineTo(j.x + s, j.y + s);
+    ctx.moveTo(j.x + s, j.y - s); ctx.lineTo(j.x - s, j.y + s);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  // particles
+  ctx.globalCompositeOperation = 'lighter';
+  for (const p of S.parts) {
+    sprite(ctx, GLOWS[COLOURS.findIndex(c => c.hex === p.hex)] || WHITE_GLOW, p.x, p.y, 16, Math.max(0, p.life / p.max));
+  }
+  ctx.globalCompositeOperation = 'source-over';
+
+  // score pops
+  ctx.textAlign = 'center';
+  for (const p of S.pops) {
+    ctx.globalAlpha = Math.min(1, p.life * 2);
+    ctx.fillStyle = p.hex;
+    ctx.font = 'bold 15px Segoe UI, Arial';
+    ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+
+  // banner
+  if (S.bannerT > 0 && S.banner) {
+    ctx.globalAlpha = Math.min(1, S.bannerT * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px Segoe UI, Arial';
+    ctx.fillText(S.banner, W / 2, 34);
+    ctx.globalAlpha = 1;
+  }
+
+  // clue strip: what you have learned about each symbol
+  SYMS.forEach((sym, i) => {
+    const x0 = 16 + i * 114, y0 = 318;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+    ctx.fillRect(x0, y0, 106, 92);
+    ctx.strokeStyle = 'rgba(140, 170, 255, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x0 + 0.5, y0 + 0.5, 105, 91);
+    ctx.strokeStyle = '#eef3ff';
+    ctx.lineWidth = 2;
+    drawSym(ctx, sym, x0 + 20, y0 + 20, 8);
+    ctx.fillStyle = '#cfd9ff';
+    ctx.font = 'bold 11px Segoe UI, Arial';
+    ctx.textAlign = 'left';
+    ctx.fillText(SYM_LABEL[sym], x0 + 36, y0 + 24);
+    ctx.textAlign = 'center';
+    const known = S.known[sym];
+    const elim = S.elim[sym] || [];
+    COLOURS.forEach((c, j) => {
+      const dx = x0 + 18 + j * 30, dy = y0 + 46;
+      const ruledOut = elim.includes(j);
+      if (known === j) {
+        ctx.globalCompositeOperation = 'lighter';
+        sprite(ctx, GLOWS[j], dx, dy, 40, 0.8);
+        ctx.globalCompositeOperation = 'source-over';
+      }
+      ctx.fillStyle = known === j ? c.hex : ruledOut ? '#1a1f36' : c.hex + '33';
+      ctx.beginPath(); ctx.arc(dx, dy, 9, 0, Math.PI * 2); ctx.fill();
+      if (ruledOut) {
+        ctx.strokeStyle = '#ff4d6d';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(dx - 5, dy - 5); ctx.lineTo(dx + 5, dy + 5);
+        ctx.moveTo(dx + 5, dy - 5); ctx.lineTo(dx - 5, dy + 5);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#cfd9ff';
+      ctx.font = 'bold 9px Segoe UI, Arial';
+      ctx.fillText(c.name[0], dx, dy + 19);
+    });
+    ctx.fillStyle = known !== null && known !== undefined ? '#7dff8a' : '#8792b8';
+    ctx.font = 'bold 10px Segoe UI, Arial';
+    ctx.fillText(known !== null && known !== undefined ? 'WEAK: ' + COLOURS[known].name : 'UNKNOWN', x0 + 53, y0 + 85);
+  });
+  ctx.textAlign = 'left';
+
+  if (S.flash > 0) {
+    ctx.fillStyle = `rgba(255, 77, 109, ${S.flash * 1.2})`;
+    ctx.fillRect(-10, -10, W + 20, H + 20);
+  }
+  ctx.restore();
+}
+
+// ---------- React shell ----------
+const press = fn => e => { e.preventDefault(); fn(); };
+
+function App() {
+  const canvasRef = useRef(null);
+  const apiRef = useRef(null);
+  const [ui, setUi] = useState({ phase: 'menu', score: 0, lives: LIVES, combo: 0, best: loadBest(), sel: 0 });
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const S = newRun();
+    let lastKey = '';
+
+    const start = () => {
+      ensureAudio();
+      const fresh = newRun();
+      Object.assign(S, fresh, { phase: 'playing', best: S.best });
+      SFX.place();
+    };
+
+    const api = {
+      start,
+      move(dr, dc) {
+        if (S.phase !== 'playing') return;
+        S.cursor.row = clamp(S.cursor.row + dr, 0, ROWS - 1);
+        S.cursor.col = clamp(S.cursor.col + dc, 0, COLS - 1);
+      },
+      select(i) {
+        if (S.phase !== 'playing') return;
+        ensureAudio();
+        S.sel = i;
+      },
+      place() {
+        if (S.phase !== 'playing') return;
+        ensureAudio();
+        placeCog(S);
+      },
+      pointerAt(clientX, clientY) {
+        if (S.phase !== 'playing') return;
+        ensureAudio();
+        const r = canvas.getBoundingClientRect();
+        const lx = (clientX - r.left) * W / r.width;
+        const ly = (clientY - r.top) * H / r.height;
+        if (lx >= X0 && lx < BOARD_R && ly >= Y0 && ly < Y0 + ROWS * CH) {
+          S.cursor = { row: Math.floor((ly - Y0) / CH), col: Math.floor((lx - X0) / CW) };
+          placeCog(S);
+        }
+      },
+    };
+    apiRef.current = api;
+
+    const expose = () => {
+      const r = canvas.getBoundingClientRect();
+      window.__game = {
+        phase: S.phase,
+        score: S.score,
+        best: Math.max(S.best, S.score),
+        lives: S.lives,
+        combo: S.combo,
+        cursor: { row: S.cursor.row, col: S.cursor.col },
+        colour: S.sel,
+        colours: COLOURS.map(c => c.name),
+        cogs: S.cogs.filter(g => !g.dead).map(g => ({ row: g.row, col: g.col, colour: g.colour })),
+        ticks: S.ticks.filter(t => !t.dead).map(t => ({ row: t.row, x: Math.round(t.x), symbol: t.sym })),
+        known: Object.fromEntries(SYMS.map(s => [s, S.known[s] ?? null])),
+        eliminated: Object.fromEntries(SYMS.map(s => [s, (S.elim[s] || []).slice()])),
+        board: { cols: COLS, rows: ROWS, x0: X0, y0: Y0, cw: CW, ch: CH, range: RANGE },
+        view: { left: r.left, top: r.top, scale: r.width / W },
+      };
+    };
+
+    let raf = 0;
+    let last = performance.now();
+    const frame = now => {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      stepSim(S, dt);
+      drawScene(ctx, S, now);
+      expose();
+      const next = {
+        phase: S.phase, score: S.score, lives: S.lives, combo: S.combo,
+        best: Math.max(S.best, S.score), sel: S.sel,
+      };
+      const key = JSON.stringify(next);
+      if (key !== lastKey) { lastKey = key; setUi(next); }
+      raf = requestAnimationFrame(frame);
+    };
+    expose();
+    raf = requestAnimationFrame(frame);
+
+    const onKey = e => {
+      if (S.phase !== 'playing') return;
+      const map = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+      if (map[e.code]) { e.preventDefault(); api.move(...map[e.code]); }
+      else if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); api.place(); }
+      else if (e.code === 'Digit1') api.select(0);
+      else if (e.code === 'Digit2') api.select(1);
+      else if (e.code === 'Digit3') api.select(2);
+    };
+    const onCanvasDown = e => api.pointerAt(e.clientX, e.clientY);
+    window.addEventListener('keydown', onKey);
+    canvas.addEventListener('pointerdown', onCanvasDown);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey);
+      canvas.removeEventListener('pointerdown', onCanvasDown);
+    };
+  }, []);
+
+  const api = () => apiRef.current;
+  const menu = ui.phase === 'menu';
+
+  return (
+    <div className="app">
+      <div className="hud">
+        <div className="hud-item">Score<b data-testid="score">{ui.score}</b></div>
+        <div className="hud-item">Best<b data-testid="best">{ui.best}</b></div>
+        <div className="hud-item">Combo<b data-testid="combo">{ui.combo}</b></div>
+        <div className="hud-item">Core<b data-testid="lives">{'●'.repeat(Math.max(0, ui.lives)) || '—'}</b></div>
+      </div>
+
+      <div className="field">
+        <canvas className="board" ref={canvasRef} data-testid="canvas" />
+        {ui.phase !== 'playing' && (
+          <div className="overlay">
+            {menu ? (
+              <React.Fragment>
+                <h1>CLOCK CIPHER</h1>
+                <p>Each symbol hides a weakness colour. Cogs fire only at a tick in their reach, and a wrong colour jams the cog and rules that colour out. Stop the ticks reaching the core.</p>
+                <button className="start-btn" data-testid="start-btn" onClick={() => api().start()}>START</button>
+              </React.Fragment>
+            ) : (
+              <React.Fragment>
+                <h1>CORE LOST</h1>
+                <p>Score <b>{ui.score}</b> · Best <b>{Math.max(ui.best, ui.score)}</b></p>
+                <button className="start-btn" data-testid="start-btn" onClick={() => api().start()}>REWIND</button>
+              </React.Fragment>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="pad">
+        <div className="row">
+          <button className="key" data-testid="left-btn" onPointerDown={press(() => api()?.move(0, -1))}>◀</button>
+          <button className="key" data-testid="up-btn" onPointerDown={press(() => api()?.move(-1, 0))}>▲</button>
+          <button className="key" data-testid="down-btn" onPointerDown={press(() => api()?.move(1, 0))}>▼</button>
+          <button className="key" data-testid="right-btn" onPointerDown={press(() => api()?.move(0, 1))}>▶</button>
+        </div>
+        <div className="row">
+          {COLOURS.map((c, i) => (
+            <button
+              key={c.name}
+              className={'chip' + (ui.sel === i ? ' on' : '')}
+              style={{ '--c': c.hex }}
+              data-testid={`colour-${i}`}
+              onPointerDown={press(() => api()?.select(i))}
+            >{c.name}</button>
+          ))}
+          <button className="place" data-testid="place-btn" onPointerDown={press(() => api()?.place())}>PLACE</button>
+        </div>
+      </div>
+
+      <div className="hint">Pick a colour, aim the cursor at a lane cell in reach of a tick, place. Arrows move, 1/2/3 pick colour, Space places.</div>
+    </div>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+</script>
+</body>
+</html>
